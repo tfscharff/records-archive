@@ -1,0 +1,864 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  Records archive. Staff deposit electronic records, guided by the college's records
+  schedules, straight into a bucket in the Glacier Deep Archive storage class. One stack
+  per college, in the college's own AWS account. Tested only in part against a real account:
+  see docs/install.md.
+
+Parameters:
+  CollegeName:
+    Type: String
+    Description: The college's name as staff should see it.
+    MinLength: 1
+    MaxLength: 100
+  FiscalYearStartMonth:
+    Type: Number
+    Description: The month the fiscal year starts in, 1 (January) to 12. A fiscal year is named for the year it ends in.
+    Default: 7
+    MinValue: 1
+    MaxValue: 12
+  TimeZone:
+    Type: String
+    Description: The college's time zone, as a name such as America/New_York. The date in each record number is the date here.
+    Default: America/New_York
+    MinLength: 1
+    MaxLength: 64
+  SignInMode:
+    Type: String
+    Description: passcode gives each department a link and a passcode. college uses the college's own sign-in.
+    AllowedValues: [passcode, college]
+    Default: passcode
+  ManagerEmails:
+    Type: String
+    Description: The first records manager(s), email addresses separated by commas. Used only to start the list while it is empty; after that records managers are added and removed on the records manager page, and this setting is ignored.
+    MinLength: 3
+  ManagerRecovery:
+    Type: String
+    Description: Leave empty. Only if no one who can still sign in is a records manager - email addresses separated by commas. While set, the list of records managers is replaced by these, once, with a log entry. Clear it again afterwards.
+    Default: ""
+  SenderEmail:
+    Type: String
+    Description: The address notices are sent from. Its domain must be verified in Amazon SES in this region.
+    MinLength: 3
+  EarliestYearFloor:
+    Type: Number
+    Description: How many fiscal years back the page lists as due. Staff can still type an earlier year.
+    Default: 10
+    MinValue: 1
+    MaxValue: 100
+  MaxFileGb:
+    Type: Number
+    Description: The largest single file, in GB.
+    Default: 5
+    MinValue: 1
+    MaxValue: 5000
+  MaxDepositGb:
+    Type: Number
+    Description: The largest deposit, in GB, all files together.
+    Default: 20
+    MinValue: 1
+    MaxValue: 50000
+  MaxFiles:
+    Type: Number
+    Description: The most files in one deposit.
+    Default: 500
+    MinValue: 1
+    MaxValue: 10000
+  MaxRetrievalFiles:
+    Type: Number
+    Description: The most files the records manager can get back in one "get all of these back" request. A bigger search is refused, with a request to narrow it.
+    Default: 2000
+    MinValue: 1
+    MaxValue: 20000
+  MaxRetrievalGb:
+    Type: Number
+    Description: The most GB, all files together, one "get all of these back" request can get back.
+    Default: 200
+    MinValue: 1
+    MaxValue: 50000
+  IdpType:
+    Type: String
+    Description: College sign-in only. The kind of identity provider. Use oidc or saml for Microsoft and others.
+    AllowedValues: [google, oidc, saml]
+    Default: oidc
+  IdpClientId:
+    Type: String
+    Description: College sign-in only, google and oidc. The client id the identity provider issued for this tool.
+    Default: ""
+  IdpClientSecret:
+    Type: String
+    Description: College sign-in only, google and oidc. The client secret the identity provider issued for this tool.
+    Default: ""
+    NoEcho: true
+  IdpMetadataUrl:
+    Type: String
+    Description: College sign-in only. For saml, the metadata address. For oidc, the issuer address.
+    Default: ""
+  AllowedEmailDomain:
+    Type: String
+    Description: The college's email domain, for example example.edu. Only addresses exactly in it are let in. Required for college sign-in; with passcodes, leave empty to take any address.
+    Default: ""
+  DepositorEmails:
+    Type: String
+    Description: College sign-in only. If not empty, only these addresses (separated by commas) may deposit. Leave empty to let in everyone in the domain.
+    Default: ""
+  ObjectLock:
+    Type: String
+    Description: Turns on S3 Object Lock for the records bucket. It can only be chosen when the bucket is created.
+    AllowedValues: ["off", "on"]
+    Default: "off"
+
+Conditions:
+  IsCollege:
+    Fn::Equals: [Ref: SignInMode, college]
+  IsGoogle:
+    Fn::Equals: [Ref: IdpType, google]
+  IsSaml:
+    Fn::Equals: [Ref: IdpType, saml]
+  ObjectLockOn:
+    Fn::Equals: [Ref: ObjectLock, "on"]
+
+Resources:
+  # ---- where the records are kept ---------------------------------------------------------
+
+  RecordsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      ObjectLockEnabled:
+        Fn::If: [ObjectLockOn, true, false]
+      NotificationConfiguration:
+        EventBridgeConfiguration:
+          EventBridgeEnabled: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: clear-unfinished-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins:
+              - Fn::Sub: https://${Distribution.DomainName}
+            AllowedMethods: [PUT, GET]
+            AllowedHeaders: ["*"]
+            ExposedHeaders: [ETag]
+            MaxAge: 3000
+
+  # Held by the college's AWS administrators for the rare case a deposited object or one of
+  # the bucket's protections really has to be changed. Nothing else can do either.
+  BreakGlassRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Break-glass access to the records archive bucket. Use only with the records manager's written agreement.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS:
+                Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+            Action: sts:AssumeRole
+            Condition:
+              Bool:
+                aws:MultiFactorAuthPresent: "true"
+      Policies:
+        - PolicyName: records-bucket
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:*
+                Resource:
+                  - Fn::GetAtt: [RecordsBucket, Arn]
+                  - Fn::Sub: ${RecordsBucket.Arn}/*
+
+  RecordsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket:
+        Ref: RecordsBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: NothingIsDeleted
+            Effect: Deny
+            Principal: "*"
+            Action:
+              - s3:DeleteObject
+              - s3:DeleteObjectVersion
+              - s3:DeleteBucket
+            Resource:
+              - Fn::GetAtt: [RecordsBucket, Arn]
+              - Fn::Sub: ${RecordsBucket.Arn}/*
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn:
+                  Fn::GetAtt: [BreakGlassRole, Arn]
+          - Sid: ProtectionsStayOn
+            Effect: Deny
+            Principal: "*"
+            Action:
+              - s3:PutBucketPolicy
+              - s3:DeleteBucketPolicy
+              - s3:PutLifecycleConfiguration
+              - s3:PutBucketVersioning
+              - s3:PutBucketObjectLockConfiguration
+              - s3:PutBucketPublicAccessBlock
+            Resource:
+              Fn::GetAtt: [RecordsBucket, Arn]
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn:
+                  Fn::GetAtt: [BreakGlassRole, Arn]
+          - Sid: EncryptedConnectionsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - Fn::GetAtt: [RecordsBucket, Arn]
+              - Fn::Sub: ${RecordsBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  IndexTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+        - AttributeName: kind
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: byKind
+          KeySchema:
+            - AttributeName: kind
+              KeyType: HASH
+            - AttributeName: sk
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      TimeToLiveSpecification:
+        AttributeName: expires
+        Enabled: true
+
+  # ---- the page ---------------------------------------------------------------------------
+
+  SiteBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  SiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket:
+        Ref: SiteBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource:
+              Fn::Sub: ${SiteBucket.Arn}/*
+            Condition:
+              StringEquals:
+                AWS:SourceArn:
+                  Fn::Sub: arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+
+  SiteAccess:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name:
+          Fn::Sub: ${AWS::StackName}-site
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  SiteHeaders:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name:
+          Fn::Sub: ${AWS::StackName}-headers
+        SecurityHeadersConfig:
+          ContentSecurityPolicy:
+            ContentSecurityPolicy: "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://*.amazonaws.com https://*.amazoncognito.com; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+            Override: true
+          ContentTypeOptions:
+            Override: true
+          FrameOptions:
+            FrameOption: DENY
+            Override: true
+          ReferrerPolicy:
+            ReferrerPolicy: no-referrer
+            Override: true
+          StrictTransportSecurity:
+            AccessControlMaxAgeSec: 31536000
+            IncludeSubdomains: true
+            Override: true
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment:
+          Fn::Sub: ${CollegeName} records archive
+        DefaultRootObject: index.html
+        HttpVersion: http2and3
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: site
+            DomainName:
+              Fn::GetAtt: [SiteBucket, RegionalDomainName]
+            OriginAccessControlId:
+              Fn::GetAtt: [SiteAccess, Id]
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+          - Id: api
+            DomainName:
+              Fn::Sub: ${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}
+            CustomOriginConfig:
+              OriginProtocolPolicy: https-only
+              OriginSSLProtocols: [TLSv1.2]
+        DefaultCacheBehavior:
+          TargetOriginId: site
+          ViewerProtocolPolicy: redirect-to-https
+          Compress: true
+          AllowedMethods: [GET, HEAD]
+          # AWS's managed "CachingOptimized" policy.
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+          ResponseHeadersPolicyId:
+            Ref: SiteHeaders
+        CacheBehaviors:
+          - PathPattern: api/*
+            TargetOriginId: api
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            # AWS's managed "CachingDisabled" and "AllViewerExceptHostHeader" policies.
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+            ResponseHeadersPolicyId:
+              Ref: SiteHeaders
+
+  # ---- the service --------------------------------------------------------------------------
+
+  SigningSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: Signs the records archive's session tokens and one-time codes.
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+
+  ApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 365
+
+  RestoreLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 365
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints: [src/api/lambda.ts]
+        Target: es2022
+        Format: esm
+        OutExtension: [.js=.mjs]
+        # The AWS SDK's CommonJS parts call require(); an ESM bundle has none unless given one.
+        Banner:
+          - js=import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);
+        Sourcemap: false
+        Minify: false
+    Properties:
+      Description: The records archive service.
+      CodeUri: .
+      Handler: lambda.api
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      MemorySize: 1024
+      Timeout: 29
+      LoggingConfig:
+        LogGroup:
+          Ref: ApiLogGroup
+      Environment:
+        Variables:
+          BUCKET_NAME:
+            Ref: RecordsBucket
+          TABLE_NAME:
+            Ref: IndexTable
+          SENDER_EMAIL:
+            Ref: SenderEmail
+          COLLEGE_NAME:
+            Ref: CollegeName
+          FISCAL_YEAR_START_MONTH:
+            Ref: FiscalYearStartMonth
+          TIME_ZONE:
+            Ref: TimeZone
+          SIGN_IN_MODE:
+            Ref: SignInMode
+          MANAGER_RECOVERY:
+            Ref: ManagerRecovery
+          MANAGER_EMAILS:
+            Ref: ManagerEmails
+          EARLIEST_YEAR_FLOOR:
+            Ref: EarliestYearFloor
+          MAX_FILE_GB:
+            Ref: MaxFileGb
+          MAX_DEPOSIT_GB:
+            Ref: MaxDepositGb
+          MAX_FILES:
+            Ref: MaxFiles
+          MAX_RETRIEVAL_FILES:
+            Ref: MaxRetrievalFiles
+          MAX_RETRIEVAL_GB:
+            Ref: MaxRetrievalGb
+          ALLOWED_EMAIL_DOMAIN:
+            Ref: AllowedEmailDomain
+          DEPOSITOR_EMAILS:
+            Ref: DepositorEmails
+          SIGNING_SECRET:
+            Fn::Sub: "{{resolve:secretsmanager:${SigningSecret}:SecretString}}"
+          SITE_URL:
+            Fn::Sub: https://${Distribution.DomainName}
+          USER_POOL_ID:
+            Fn::If: [IsCollege, Ref: UserPool, ""]
+          USER_POOL_CLIENT_ID:
+            Fn::If: [IsCollege, Ref: UserPoolClient, ""]
+          SIGN_IN_DOMAIN:
+            Fn::If:
+              - IsCollege
+              - Fn::Sub: ${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com
+              - ""
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            # No delete action of any kind: the service can add to the archive, never take away.
+            - Effect: Allow
+              Action:
+                - s3:PutObject
+                - s3:GetObject
+                - s3:AbortMultipartUpload
+                - s3:ListMultipartUploadParts
+                - s3:RestoreObject
+              Resource:
+                Fn::Sub: ${RecordsBucket.Arn}/*
+            - Effect: Allow
+              Action:
+                - s3:ListBucket
+              Resource:
+                Fn::GetAtt: [RecordsBucket, Arn]
+            # UpdateItem is for the running count behind record numbers: one atomic add.
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:Query
+              Resource:
+                - Fn::GetAtt: [IndexTable, Arn]
+                - Fn::Sub: ${IndexTable.Arn}/index/byKind
+            - Effect: Allow
+              Action:
+                - ses:SendEmail
+              Resource: "*"
+              Condition:
+                StringEquals:
+                  ses:FromAddress:
+                    Ref: SenderEmail
+            # While SES is in its sandbox: whether it is (GetAccount has no resource to name),
+            # whether an address on the records manager page can be sent email yet, and asking
+            # SES to email that address its confirmation link. Nothing here deletes.
+            - Effect: Allow
+              Action:
+                - ses:GetAccount
+              Resource: "*"
+            - Effect: Allow
+              Action:
+                - ses:GetEmailIdentity
+                - ses:CreateEmailIdentity
+                - ses:VerifyEmailIdentity
+              Resource:
+                Fn::Sub: arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*
+
+  RestoreFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints: [src/api/lambda.ts]
+        Target: es2022
+        Format: esm
+        OutExtension: [.js=.mjs]
+        # The AWS SDK's CommonJS parts call require(); an ESM bundle has none unless given one.
+        Banner:
+          - js=import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);
+        Sourcemap: false
+        Minify: false
+    Properties:
+      Description: Asks the archive for the files of a request for many deposits, notes each file the archive has brought back, and sends one email when a request is complete.
+      CodeUri: .
+      Handler: lambda.restoreCompleted
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      MemorySize: 512
+      # Long enough to ask for a few thousand files in one run; a run that runs short hands
+      # the rest on through a new job file.
+      Timeout: 300
+      LoggingConfig:
+        LogGroup:
+          Ref: RestoreLogGroup
+      Environment:
+        Variables:
+          BUCKET_NAME:
+            Ref: RecordsBucket
+          TABLE_NAME:
+            Ref: IndexTable
+          SENDER_EMAIL:
+            Ref: SenderEmail
+          COLLEGE_NAME:
+            Ref: CollegeName
+          FISCAL_YEAR_START_MONTH:
+            Ref: FiscalYearStartMonth
+          TIME_ZONE:
+            Ref: TimeZone
+          SIGN_IN_MODE:
+            Ref: SignInMode
+          MANAGER_RECOVERY:
+            Ref: ManagerRecovery
+          MANAGER_EMAILS:
+            Ref: ManagerEmails
+          EARLIEST_YEAR_FLOOR:
+            Ref: EarliestYearFloor
+          MAX_FILE_GB:
+            Ref: MaxFileGb
+          MAX_DEPOSIT_GB:
+            Ref: MaxDepositGb
+          MAX_FILES:
+            Ref: MaxFiles
+          MAX_RETRIEVAL_FILES:
+            Ref: MaxRetrievalFiles
+          MAX_RETRIEVAL_GB:
+            Ref: MaxRetrievalGb
+          ALLOWED_EMAIL_DOMAIN:
+            Ref: AllowedEmailDomain
+          DEPOSITOR_EMAILS:
+            Ref: DepositorEmails
+          SIGNING_SECRET:
+            Fn::Sub: "{{resolve:secretsmanager:${SigningSecret}:SecretString}}"
+          SITE_URL:
+            Fn::Sub: https://${Distribution.DomainName}
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            # No delete action of any kind. It asks for files to be brought back, and writes
+            # only the next job file of a request for many deposits.
+            - Effect: Allow
+              Action:
+                - s3:RestoreObject
+              Resource:
+                Fn::Sub: ${RecordsBucket.Arn}/*
+            - Effect: Allow
+              Action:
+                - s3:PutObject
+              Resource:
+                Fn::Sub: ${RecordsBucket.Arn}/_admin/retrieval-jobs/*
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:Query
+              Resource:
+                - Fn::GetAtt: [IndexTable, Arn]
+                - Fn::Sub: ${IndexTable.Arn}/index/byKind
+            - Effect: Allow
+              Action:
+                - ses:SendEmail
+              Resource: "*"
+              Condition:
+                StringEquals:
+                  ses:FromAddress:
+                    Ref: SenderEmail
+
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name:
+        Fn::Sub: ${AWS::StackName}-api
+      ProtocolType: HTTP
+
+  HttpApiIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId:
+        Ref: HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri:
+        Fn::GetAtt: [ApiFunction, Arn]
+      PayloadFormatVersion: "2.0"
+
+  HttpApiRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId:
+        Ref: HttpApi
+      RouteKey: $default
+      Target:
+        Fn::Sub: integrations/${HttpApiIntegration}
+
+  HttpApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId:
+        Ref: HttpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 50
+        ThrottlingRateLimit: 20
+
+  HttpApiPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName:
+        Ref: ApiFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn:
+        Fn::Sub: arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  RestoreCompletedRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: A file in the records archive has been brought back from Deep Archive.
+      EventPattern:
+        source: [aws.s3]
+        detail-type: [Object Restore Completed]
+        detail:
+          bucket:
+            name:
+              - Ref: RecordsBucket
+      Targets:
+        - Id: restore-function
+          Arn:
+            Fn::GetAtt: [RestoreFunction, Arn]
+
+  RestoreCompletedPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName:
+        Ref: RestoreFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn:
+        Fn::GetAtt: [RestoreCompletedRule, Arn]
+
+  RetrievalJobRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: The service has written a job file for a request to get many deposits back.
+      EventPattern:
+        source: [aws.s3]
+        detail-type: [Object Created]
+        detail:
+          bucket:
+            name:
+              - Ref: RecordsBucket
+          object:
+            key:
+              - prefix: _admin/retrieval-jobs/
+      Targets:
+        - Id: restore-function
+          Arn:
+            Fn::GetAtt: [RestoreFunction, Arn]
+
+  RetrievalJobPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName:
+        Ref: RestoreFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn:
+        Fn::GetAtt: [RetrievalJobRule, Arn]
+
+  # ---- the college's own sign-in (only when SignInMode is college) -----------------------------
+
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Condition: IsCollege
+    Properties:
+      UserPoolName:
+        Fn::Sub: ${AWS::StackName}-sign-in
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      Schema:
+        - Name: email
+          AttributeDataType: String
+          Mutable: true
+          Required: true
+
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Condition: IsCollege
+    Properties:
+      UserPoolId:
+        Ref: UserPool
+      # A prefix nobody else has: part of this stack's own id.
+      Domain:
+        Fn::Join:
+          - "-"
+          - - records
+            - Fn::Select:
+                - 0
+                - Fn::Split:
+                    - "-"
+                    - Fn::Select:
+                        - 2
+                        - Fn::Split: ["/", Ref: AWS::StackId]
+
+  IdentityProvider:
+    Type: AWS::Cognito::UserPoolIdentityProvider
+    Condition: IsCollege
+    Properties:
+      UserPoolId:
+        Ref: UserPool
+      ProviderName:
+        Fn::If: [IsGoogle, Google, College]
+      ProviderType:
+        Fn::If:
+          - IsGoogle
+          - Google
+          - Fn::If: [IsSaml, SAML, OIDC]
+      ProviderDetails:
+        Fn::If:
+          - IsGoogle
+          - client_id:
+              Ref: IdpClientId
+            client_secret:
+              Ref: IdpClientSecret
+            authorize_scopes: openid email profile
+          - Fn::If:
+              - IsSaml
+              - MetadataURL:
+                  Ref: IdpMetadataUrl
+              - client_id:
+                  Ref: IdpClientId
+                client_secret:
+                  Ref: IdpClientSecret
+                oidc_issuer:
+                  Ref: IdpMetadataUrl
+                attributes_request_method: GET
+                authorize_scopes: openid email profile
+      AttributeMapping:
+        Fn::If:
+          - IsSaml
+          - email: http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress
+            name: http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name
+          - email: email
+            name: name
+            email_verified: email_verified
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Condition: IsCollege
+    DependsOn: IdentityProvider
+    Properties:
+      UserPoolId:
+        Ref: UserPool
+      GenerateSecret: false
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email, profile]
+      SupportedIdentityProviders:
+        - Fn::If: [IsGoogle, Google, College]
+      CallbackURLs:
+        - Fn::Sub: https://${Distribution.DomainName}/
+        - Fn::Sub: https://${Distribution.DomainName}/index.html
+        - Fn::Sub: https://${Distribution.DomainName}/admin.html
+      IdTokenValidity: 8
+      TokenValidityUnits:
+        IdToken: hours
+
+Outputs:
+  SiteUrl:
+    Description: The address to give staff.
+    Value:
+      Fn::Sub: https://${Distribution.DomainName}
+  SiteBucketName:
+    Description: Upload the built page (dist/web) here.
+    Value:
+      Ref: SiteBucket
+  DistributionId:
+    Description: Clear this distribution's cache after uploading a new page.
+    Value:
+      Ref: Distribution
+  RecordsBucketName:
+    Description: Where the records are kept.
+    Value:
+      Ref: RecordsBucket
+  IndexTableName:
+    Description: The index of deposits.
+    Value:
+      Ref: IndexTable
+  BreakGlassRoleArn:
+    Description: The only role that can delete from the records bucket or change its protections.
+    Value:
+      Fn::GetAtt: [BreakGlassRole, Arn]
+  SignInDomain:
+    Condition: IsCollege
+    Description: Give your identity provider the redirect address https://<this>/oauth2/idpresponse (oidc, google) or https://<this>/saml2/idpresponse (saml).
+    Value:
+      Fn::Sub: ${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com

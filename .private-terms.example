@@ -1,0 +1,6 @@
+# Copy this file to .private-terms (which git ignores) and list, one per line, every word or
+# phrase that must never appear in this repo: the name of a real college, its town, its
+# people, its web address. Upper and lower case are treated alike.
+#
+# `npm run check:private` then fails if any tracked file holds one of them.
+# Never put a real term in this example file.

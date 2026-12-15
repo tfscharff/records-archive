@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="robots" content="noindex" />
+    <title>Send records to the archive</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to the main part of the page</a>
+    <header class="masthead">
+      <div class="masthead__inner">
+        <p class="masthead__college" id="college">Records archive</p>
+        <nav aria-label="Account" id="account" hidden></nav>
+      </div>
+    </header>
+    <main id="main" tabindex="-1">
+      <h1 id="page-title">Send records to the archive</h1>
+      <div class="layout">
+        <aside class="label" id="label" aria-labelledby="label-title" hidden></aside>
+        <div class="flow" id="app">
+          <p>Loading. If nothing appears, check that JavaScript is turned on, then reload the page.</p>
+        </div>
+      </div>
+      <p class="visually-hidden" id="status" role="status"></p>
+    </main>
+    <footer class="footer">
+      <p>
+        Records stay in the college's own storage. To get records back, or if something on this page is wrong, ask the
+        records manager.
+      </p>
+    </footer>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

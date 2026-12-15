@@ -1,0 +1,44 @@
+{
+  "name": "records-archive",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Staff deposit electronic records, guided by the college's records schedules, into the college's own archive storage.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build:web": "node scripts/build-web.mjs",
+    "build:service": "node scripts/build-service.mjs",
+    "check:private": "node scripts/check-private.mjs",
+    "check:a11y": "node scripts/check-a11y.mjs",
+    "check": "tsc --noEmit && vitest run && npm run check:private && npm run check:a11y",
+    "dev": "node scripts/dev.mjs",
+    "schedules:build": "tsx src/tools/build-schedules-cli.ts",
+    "schedules:check": "tsx src/tools/check-schedules-cli.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1189.0",
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/client-sesv2": "^3.1189.0",
+    "@aws-sdk/lib-dynamodb": "^3.1189.0",
+    "@aws-sdk/s3-request-presigner": "^3.1189.0",
+    "csv-parse": "^7.0.3",
+    "hash-wasm": "^4.13.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "aws-sdk-client-mock": "^4.1.0",
+    "axe-core": "^4.14.1",
+    "esbuild": "^0.28.2",
+    "playwright": "^1.66.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "yaml": "^2.9.1"
+  }
+}
