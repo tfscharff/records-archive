@@ -17,9 +17,10 @@ Status: version 1 is built and passes its checks with in-memory stand-ins and mo
 2026-12-11 the template passed `sam validate --lint`, built, and deployed in a real AWS account
 in passcode mode with Object Lock off. There, passcode-mode manager sign-in with an emailed
 code, loading a schedules file, and a browser deposit of three files (one sent in parts) into
-Deep Archive with a matching manifest checksum were proven. Record numbers came after that run
-and are untested on a real install. Restores, college sign-in, the bucket policy and
-break-glass role, and Object Lock on are still unproven (`docs/install.md` lists them). **Nothing is released**: no version, no tag.
+Deep Archive with a matching manifest checksum were proven. By 2026-12-16 the same install had
+also proven record numbers (one per file) and getting single files back at the slower speed,
+with downloads identical to what went in. "Get all of these back", the Records managers list,
+college sign-in, the bucket policy and break-glass role, and Object Lock on are still unproven (`docs/install.md` lists them). **Nothing is released**: no version, no tag.
 
 ## Checks
 

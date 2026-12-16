@@ -2,11 +2,11 @@
 
 For the IT person installing the tool in the college's own AWS account.
 
-> **This install has been tried only once, and only in part.** On 2026-12-11 it was deployed
-> in a real AWS account in passcode mode with Object Lock off; the records manager signed in
-> with an emailed code, loaded a schedules file, and deposited three files from a browser.
-> Getting records back, college sign-in, the bucket policy and break-glass role, and Object
-> Lock on have not been tried, and record numbers (one per file) came after that run. Try it
+> **This install has been tried in one account only, and only in part.** From 2026-12-11 it
+> ran in a real AWS account in passcode mode with Object Lock off; the records manager signed
+> in with an emailed code, loaded a schedules file, deposited files from a browser, and got
+> two of them back. "Get all of these back", the Records managers list, college sign-in, the
+> bucket policy and break-glass role, and Object Lock on have not been tried. Try it
 > in a test account, make the test deposit at the end of this page, and get a record back,
 > before any real record goes in. The list at the bottom says what has been proven and what
 > has not.
@@ -275,14 +275,22 @@ Proven on 2026-12-11, in one real account, in passcode mode with Object Lock off
   rule and reading the `ETag` back work). The files landed in the Deep Archive class, and the
   manifest beside them was in the standard class with checksums that matched the files sent.
 
-That deposit was made before record numbers. Record numbers (one per file, a new layout in
-the bucket, and the daily count in the index table) have only been tested on this machine,
-not on a real install.
+Proven in the same account between 2026-12-14 and 2026-12-16:
+
+- record numbers: a deposit of three files, one sent in parts, each stored under its own
+  record number with the day's count running 1, 2, 3, and the numbers in the confirmation
+  email;
+- getting a record back, one file at a time, at the slower (48-hour) speed: two files asked
+  for from the manager page, one of them the file sent in parts. Both were ready about 36
+  hours later; the "restore completed" event woke the background function, which marked each
+  request ready and emailed the records manager; the copies downloaded from the page had the
+  same SHA-256 as the files that went in. The requests were made on one build of the service
+  and completed on the next.
 
 Each of the following needs a real account and has not been checked yet:
 
-- getting records back: the "restore completed" events, their timing, and the 200 or 202
-  answers that tell a ready copy from one on its way;
+- getting records back at the faster (12-hour) speed, a whole deposit at once, and the answer
+  for a copy that is still on its way when the page asks;
 - "Get all of these back": the "object created" event for a job file waking the background
   function, its role's two S3 rights, the 5-minute runs handing on to the next round, and
   the rate the archive accepts restore requests at (the function sends 8 at a time);
