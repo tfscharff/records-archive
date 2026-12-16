@@ -3,12 +3,13 @@
 Lets college staff put electronic records into long-term archive storage, guided by the
 college's own records schedules, with no code and no knowledge of the storage behind it.
 
-**Status: version 1 is built and passes its own checks. It has been installed in a real AWS
-account once, on 2026-12-11, in passcode mode with Object Lock off: the records manager
-signed in with an emailed code, loaded a schedules file, and deposited three files from a
-browser into the archive. Getting records back, college sign-in, the bucket policy and
-break-glass role, and Object Lock on have not been tried on a real install, and record
-numbers came after that run, so treat those as untested.** Installing is covered in
+**Status: version 1 is built and passes its own checks. It has been installed in one real AWS
+account, in passcode mode with Object Lock off. There, between 2026-12-11 and 2026-12-16, the
+records manager signed in with an emailed code, loaded a schedules file, deposited files from
+a browser into the archive under their own record numbers, asked for two of them back, and
+downloaded copies identical to what went in. "Get all of these back", the Records managers
+list, college sign-in, the bucket policy and break-glass role, and Object Lock on have not
+been tried on a real install, so treat those as untested.** Installing is covered in
 [docs/install.md](docs/install.md), which lists what has and has not been proven.
 
 ## What it does
