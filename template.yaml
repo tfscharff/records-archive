@@ -103,6 +103,17 @@ Parameters:
     Type: String
     Description: College sign-in only. If not empty, only these addresses (separated by commas) may deposit. Leave empty to let in everyone in the domain.
     Default: ""
+  SelfRegistration:
+    Type: String
+    Description: Passcode sign-in only, and needs AllowedEmailDomain. on lets people register themselves with an address in that domain and confirm it; a records manager then gives each a role, and they sign in with a code emailed to them. Department passcodes keep working beside it.
+    AllowedValues: ["off", "on"]
+    Default: "off"
+  MaxRegistrationsPerDay:
+    Type: Number
+    Description: With SelfRegistration on, the most confirmation emails registering may cause in one day, all addresses together. It keeps strangers from using the page to send email.
+    Default: 50
+    MinValue: 1
+    MaxValue: 150
   ObjectLock:
     Type: String
     Description: Turns on S3 Object Lock for the records bucket. It can only be chosen when the bucket is created.
@@ -469,6 +480,10 @@ Resources:
             Ref: AllowedEmailDomain
           DEPOSITOR_EMAILS:
             Ref: DepositorEmails
+          SELF_REGISTRATION:
+            Ref: SelfRegistration
+          MAX_REGISTRATIONS_PER_DAY:
+            Ref: MaxRegistrationsPerDay
           SIGNING_SECRET:
             Fn::Sub: "{{resolve:secretsmanager:${SigningSecret}:SecretString}}"
           SITE_URL:
@@ -519,8 +534,10 @@ Resources:
                   ses:FromAddress:
                     Ref: SenderEmail
             # While SES is in its sandbox: whether it is (GetAccount has no resource to name),
-            # whether an address on the records manager page can be sent email yet, and asking
-            # SES to email that address its confirmation link. Nothing here deletes.
+            # whether an address on the records manager page, or of someone who registered
+            # themselves, can be sent email yet, and asking SES to email that address its
+            # confirmation link. Self-registration needs no right beyond these. Nothing here
+            # deletes.
             - Effect: Allow
               Action:
                 - ses:GetAccount

@@ -115,6 +115,12 @@ export async function isManager(deps: Deps, email: string): Promise<boolean> {
   return found !== null && found.removedAt === null;
 }
 
+/** The records managers now, with how each came to be one. For the list of people (people.ts). */
+export async function activeManagers(deps: Deps): Promise<AddressItem[]> {
+  await ensureList(deps);
+  return active(await stored(deps, 'manager'));
+}
+
 /** Every address a deposit notice goes to besides the sender and the liaison: managers and notice addresses. */
 export async function noticeAddresses(deps: Deps): Promise<string[]> {
   await ensureList(deps);

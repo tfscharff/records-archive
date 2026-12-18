@@ -92,7 +92,7 @@ function stepHeading(step: number | null, text: string): HTMLElement {
   );
 }
 
-const actions = (...buttons: HTMLElement[]) => h('div', { class: 'actions' }, buttons);
+const actions = (...buttons: (HTMLElement | null)[]) => h('div', { class: 'actions' }, buttons);
 const primary = (text: string) => h('button', { type: 'submit', class: 'button' }, text);
 const secondary = (text: string, onClick: () => void) =>
   h('button', { type: 'button', class: 'button button--quiet', onClick }, text);
@@ -188,7 +188,17 @@ function signInStep(message?: string): void {
     return;
   }
 
-  show(app, heading, h('p', null, 'Loading…'));
+  // A link that names a department came with a department passcode, so it opens that form.
+  if (state.config.selfRegistration && !new URLSearchParams(location.search).has('department')) {
+    emailSignIn(note);
+    return;
+  }
+  passcodeRoute(note);
+}
+
+/** The department passcode form, once the list of departments has been fetched. */
+function passcodeRoute(note: HTMLElement | null): void {
+  show(app, stepHeading(null, 'Sign in'), h('p', null, 'Loading…'));
   api<{ departments: string[] }>('GET', '/departments').then(
     ({ departments }) => passcodeSignIn(departments, note),
     (error) => {
@@ -244,7 +254,7 @@ function passcodeSignIn(names: string[], note: HTMLElement | null): void {
     name.root,
     email.root,
     h('p', { class: 'small' }, SIGNED_IN_FOR),
-    actions(button),
+    actions(button, state.config.selfRegistration ? secondary('Sign in with a code sent to your email instead', () => emailSignIn(null)) : null),
   );
   form.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -276,6 +286,144 @@ function passcodeSignIn(names: string[], note: HTMLElement | null): void {
     });
   });
   show(app, heading, note, box, form);
+}
+
+// ---- sign in with an emailed code, and registering ------------------------------------------
+
+/** Checks a college email address typed into a form. Shows the problem and returns false if it will not do. */
+function goodAddress(email: ReturnType<typeof field>): boolean {
+  const domain = state.config.allowedEmailDomain;
+  let problem: string | undefined;
+  if (email.value() === '') problem = 'Fill this in.';
+  else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value())) problem = `Enter an email address, like name@${domain || 'example.edu'}.`;
+  else if (domain && !inDomain(email.value(), domain)) problem = `Use your ${domain} email address.`;
+  email.error(problem);
+  if (problem) email.input.focus();
+  return !problem;
+}
+
+function emailSignIn(note: HTMLElement | null): void {
+  const heading = stepHeading(null, 'Sign in');
+  const box = problemBox();
+  const domain = state.config.allowedEmailDomain;
+  const email = field({
+    label: 'Your college email address',
+    hint: `Your ${domain} address. We email it a sign-in code.`,
+    type: 'email',
+    required: true,
+    autocomplete: 'email',
+  });
+  const button = primary('Email me a sign-in code');
+  const form = h('form', { novalidate: true }, email.root, h('p', { class: 'small' }, SIGNED_IN_FOR), actions(button));
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!goodAddress(email)) return;
+    void submitting(button, box, async () => {
+      await api('POST', '/session/person/start', { body: { email: email.value() } });
+      personCodeStep(email.value());
+    });
+  });
+  show(
+    app,
+    heading,
+    note,
+    box,
+    h('p', null, 'This works once you have registered and a records manager has given you access.'),
+    form,
+    h('h3', null, 'Other ways in'),
+    h('p', null, 'If you have not used the archive before, register first. If your department was given a passcode, you can use that.'),
+    actions(secondary('Register', registerStep), secondary('Use a department passcode', () => passcodeRoute(null))),
+  );
+}
+
+function personCodeStep(email: string): void {
+  const heading = stepHeading(null, 'Enter the code we emailed you');
+  const box = problemBox();
+  const code = field({ label: 'Sign-in code', hint: '6 digits. It works once, for 10 minutes.', inputmode: 'numeric', maxlength: 6, required: true, autocomplete: 'one-time-code' });
+  const button = primary('Sign in');
+  const form = h('form', { novalidate: true }, code.root, actions(button, secondary('Start again', () => emailSignIn(null))));
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const missing = code.value() === '';
+    code.error(missing ? 'Fill this in.' : undefined);
+    if (missing) {
+      code.input.focus();
+      return;
+    }
+    void submitting(button, box, async () => {
+      const result = await api<{ token: string; session: Who }>('POST', '/session/person/finish', { body: { email, code: code.value() } });
+      token().set(result.token);
+      state.who = result.session;
+      await afterSignIn();
+    });
+  });
+  show(
+    app,
+    heading,
+    box,
+    h('p', null, `If ${email} has been given access, we have just emailed it a code. If no code arrives within a few minutes, you may not have been given access yet: ask the records manager.`),
+    form,
+  );
+}
+
+function registerStep(): void {
+  const heading = stepHeading(null, 'Register');
+  const box = problemBox();
+  const domain = state.config.allowedEmailDomain;
+  const name = field({ label: 'Your name', required: true, autocomplete: 'name', maxlength: 200 });
+  const email = field({ label: 'Your college email address', hint: `Your ${domain} address. Only ${domain} addresses can register.`, type: 'email', required: true, autocomplete: 'email' });
+  const button = primary('Register');
+  const form = h('form', { novalidate: true }, name.root, email.root, actions(button, secondary('Back to sign in', () => emailSignIn(null))));
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const noName = name.value() === '';
+    name.error(noName ? 'Fill this in.' : undefined);
+    const addressGood = goodAddress(email);
+    if (noName) name.input.focus();
+    if (noName || !addressGood) return;
+    void submitting(button, box, async () => {
+      await api('POST', '/register', { body: { name: name.value(), email: email.value() } });
+      registeredStep(email.value());
+    });
+  });
+  show(
+    app,
+    heading,
+    box,
+    h('p', null, 'Registering takes three steps, and only the first is on this page.'),
+    h(
+      'ol',
+      null,
+      h('li', null, 'You give your name and your college email address here.'),
+      h('li', null, 'An email asks you to confirm that the address is yours. You open the link in it.'),
+      h('li', null, 'A records manager decides which departments you may send records for. You get an email when they have, and from then on you can sign in.'),
+    ),
+    form,
+  );
+}
+
+function registeredStep(email: string): void {
+  show(
+    app,
+    stepHeading(null, 'Check your email'),
+    h('p', null, `Unless ${email} has confirmed before, an email is on its way to it, asking you to confirm the address is yours. It can take a few minutes.`),
+    h(
+      'div',
+      { class: 'notice' },
+      h('p', null, h('strong', null, 'What to look for. '), 'The email does not come from the college and does not mention the archive.'),
+      h(
+        'ul',
+        null,
+        h('li', null, 'It is from Amazon Web Services, the company whose email service the archive uses. The sender is no-reply-aws@amazon.com or no-reply-aws@verification.amazonses.com.'),
+        h('li', null, 'Its subject starts "Amazon Web Services", followed by "Email Address Verification Request".'),
+        h('li', null, 'Open the link in it within 24 hours. The page that opens says the address was verified. You need no account there and can close it.'),
+        h('li', null, 'If it is not in your inbox, look in your junk mail.'),
+      ),
+    ),
+    h('p', null, 'After that, a records manager decides which departments you may send records for. The archive emails you when they have, and then you can sign in here with your email address.'),
+    h('p', { class: 'small' }, 'No email after 10 minutes? Register again to have it sent again. It can be sent to one address 3 times a day.'),
+    actions(secondary('Back to sign in', () => emailSignIn(null))),
+  );
 }
 
 async function afterSignIn(): Promise<void> {

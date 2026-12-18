@@ -39,9 +39,17 @@ describe('parameters', () => {
         'IdpMetadataUrl',
         'AllowedEmailDomain',
         'DepositorEmails',
+        'SelfRegistration',
+        'MaxRegistrationsPerDay',
         'ObjectLock',
       ].sort(),
     );
+    expect(template.Parameters.SelfRegistration.AllowedValues).toEqual(['off', 'on']);
+    // Off unless chosen, so an install updated to this version behaves as it did.
+    expect(template.Parameters.SelfRegistration.Default).toBe('off');
+    expect(template.Parameters.MaxRegistrationsPerDay.Default).toBe(50);
+    // Below the 200 emails a day the email service sends while it is in its sandbox.
+    expect(template.Parameters.MaxRegistrationsPerDay.MaxValue).toBeLessThan(200);
     const p = template.Parameters;
     expect(p.FiscalYearStartMonth.Default).toBe(7);
     expect(p.TimeZone.Default).toBe('America/New_York');
@@ -205,6 +213,11 @@ describe('the service', () => {
     expect(restoreActions).not.toContain('dynamodb:UpdateItem');
   });
 
+  it('gives the API function the self-registration settings', () => {
+    expect(api.Properties.Environment.Variables.SELF_REGISTRATION).toEqual({ Ref: 'SelfRegistration' });
+    expect(api.Properties.Environment.Variables.MAX_REGISTRATIONS_PER_DAY).toEqual({ Ref: 'MaxRegistrationsPerDay' });
+  });
+
   it('gives both functions the same time zone setting', () => {
     for (const fn of [api, restore]) expect(fn.Properties.Environment.Variables.TIME_ZONE).toEqual({ Ref: 'TimeZone' });
   });
@@ -221,6 +234,7 @@ describe('the service', () => {
     }
   });
 
+  // Self-registration uses these same rights and adds none.
   it('gives the records manager page exactly the SES rights the sandbox needs, and no delete', () => {
     const ses = api.Properties.Policies.flatMap((p: any) => statements(p)).filter((s: any) => actions(s).some((a) => a.startsWith('ses:')));
     expect(ses.map((s: any) => actions(s))).toEqual([

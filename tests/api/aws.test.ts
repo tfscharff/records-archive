@@ -9,11 +9,11 @@ import {
   RestoreObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
-import { SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2';
+import { CreateEmailIdentityCommand, GetAccountCommand, GetEmailIdentityCommand, SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2';
 import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { mockClient } from 'aws-sdk-client-mock';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { DynamoIndex, S3Store, SesMailer, newS3Client } from '../../src/api/aws';
+import { DynamoIndex, S3Store, SesMailCheck, SesMailer, newS3Client } from '../../src/api/aws';
 
 // Nothing in this file reaches AWS: every client is a mock, and the addresses that are
 // signed are worked out locally from made-up credentials.
@@ -225,6 +225,57 @@ describe('DynamoIndex', () => {
       ExpressionAttributeNames: { '#kind': 'kind' },
       ExpressionAttributeValues: { ':kind': 'deposit' },
     });
+  });
+});
+
+describe('SesMailCheck', () => {
+  const resent: string[] = [];
+  const check = () => {
+    resent.length = 0;
+    return new SesMailCheck(new SESv2Client({ region: 'us-east-1' }), async (address) => {
+      resent.push(address);
+    });
+  };
+
+  it('says whether the account is still in the sandbox', async () => {
+    ses.on(GetAccountCommand).resolvesOnce({ ProductionAccessEnabled: false }).resolvesOnce({ ProductionAccessEnabled: true }).resolves({});
+    expect(await check().sandboxed()).toBe(true);
+    expect(await check().sandboxed()).toBe(false);
+    expect(await check().sandboxed()).toBeNull();
+  });
+
+  it('counts an address as confirmed when it, or its whole domain, is a verified identity', async () => {
+    ses.on(GetEmailIdentityCommand).rejects(named('NotFoundException', 404));
+    ses.on(GetEmailIdentityCommand, { EmailIdentity: 'pat@example.edu' }).resolves({ VerifiedForSendingStatus: true });
+    ses.on(GetEmailIdentityCommand, { EmailIdentity: 'waiting@example.edu' }).resolves({ VerifiedForSendingStatus: false });
+    ses.on(GetEmailIdentityCommand, { EmailIdentity: 'verified.example' }).resolves({ VerifiedForSendingStatus: true });
+    expect(await check().state('pat@example.edu')).toBe('can-receive');
+    expect(await check().state('waiting@example.edu')).toBe('waiting');
+    expect(await check().state('stranger@example.edu')).toBe('waiting');
+    expect(await check().state('anyone@verified.example')).toBe('can-receive');
+  });
+
+  it('creates the identity for a new address, which is what makes the link go out', async () => {
+    ses.on(CreateEmailIdentityCommand).resolves({});
+    await check().askToConfirm('pat@example.edu', false);
+    expect(ses.commandCalls(CreateEmailIdentityCommand)[0]!.args[0].input).toEqual({ EmailIdentity: 'pat@example.edu' });
+    expect(resent).toEqual([]);
+  });
+
+  it('asks for the link again when the address is one the email service already knows', async () => {
+    ses.on(CreateEmailIdentityCommand).rejects(named('AlreadyExistsException'));
+    await check().askToConfirm('pat@example.edu', false);
+    expect(resent).toEqual(['pat@example.edu']);
+    // Asked to send it again outright, it makes no second identity.
+    ses.resetHistory();
+    await check().askToConfirm('pat@example.edu', true);
+    expect(ses.commandCalls(CreateEmailIdentityCommand)).toHaveLength(0);
+    expect(resent).toEqual(['pat@example.edu']);
+  });
+
+  it('passes on any other failure', async () => {
+    ses.on(CreateEmailIdentityCommand).rejects(named('TooManyRequestsException', 429));
+    await expect(check().askToConfirm('pat@example.edu', false)).rejects.toThrow('TooManyRequestsException');
   });
 });
 

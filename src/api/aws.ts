@@ -265,6 +265,9 @@ export class SesMailCheck implements MailCheck {
       await this.client.send(new CreateEmailIdentityCommand({ EmailIdentity: address }));
     } catch (error) {
       if (errorName(error) !== 'AlreadyExistsException') throw error;
+      // SES knows the address already (asked for on another list, or long ago) and sends
+      // nothing for a second create, so ask for the link again: the person is waiting for it.
+      await this.resend(address);
     }
   }
 }

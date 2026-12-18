@@ -5,8 +5,9 @@ For the IT person installing the tool in the college's own AWS account.
 > **This install has been tried in one account only, and only in part.** From 2026-12-11 it
 > ran in a real AWS account in passcode mode with Object Lock off; the records manager signed
 > in with an emailed code, loaded a schedules file, deposited files from a browser, and got
-> two of them back. "Get all of these back", the Records managers list, college sign-in, the
-> bucket policy and break-glass role, and Object Lock on have not been tried. Try it
+> two of them back. "Get all of these back", the Records managers list, people registering
+> themselves (`SelfRegistration`), college sign-in, the bucket policy and break-glass role,
+> and Object Lock on have not been tried. Try it
 > in a test account, make the test deposit at the end of this page, and get a record back,
 > before any real record goes in. The list at the bottom says what has been proven and what
 > has not.
@@ -48,9 +49,12 @@ The records bucket and the index table are kept if the stack is deleted.
    rights to create the resources above.
 3. **Email.** In Amazon SES, in the same region:
    - verify the domain you will send from (add the DNS records SES gives you);
-   - ask AWS to move the account out of the SES sandbox. Until that is granted, SES sends
-     only to addresses you have verified one by one, so notices to staff will fail. A deposit
-     still succeeds when its notice fails, and the page says the notice was not sent.
+   - decide about the SES sandbox. A new SES account is in the sandbox, where SES sends only
+     to addresses that have confirmed a link, one by one. Either ask AWS to move the account
+     out of it, or stay in it and turn on `SelfRegistration`, so that each person confirms
+     their own address (see "Staying in the SES sandbox" below). If you do neither, notices
+     to staff will fail. A deposit still succeeds when its notice fails, and the page says
+     the notice was not sent.
    - **While in the sandbox, use lower case.** The service sends every address in lower case,
      and SES treats capital letters as a different address, so an address verified as
      `Records@example.edu` does not cover `records@example.edu`. Verify each address in lower
@@ -117,6 +121,8 @@ the Windows command prompt, `export SAM_CLI_TELEMETRY=0` on macOS or Linux.
 | `MaxRetrievalFiles`, `MaxRetrievalGb` | The most files, and GB, the records manager can get back with one "Get all of these back". Defaults 2000 and 200. A bigger search is refused with a request to narrow it. An install made before these settings uses the defaults. |
 | `ObjectLock` | `off` or `on`. See below. |
 | `AllowedEmailDomain` | The college's email domain, such as `example.edu`. Needed for college sign-in. With passcodes it is optional: when set, staff and the records manager must sign in with an address exactly in that domain (not a subdomain), as well as the passcode, and the sign-in page names the domain; when empty, any address is taken, as before. Records manager addresses must then be in the domain too: one outside it is refused at sign-in. Either way the passcode page does not prove a staff member owns the address they type. |
+| `SelfRegistration` | `off` (the default) or `on`. Passcode sign-in only, and it needs `AllowedEmailDomain`; with either missing the service refuses to start, naming the setting. `on` lets people register themselves with an address in that domain and confirm it; a records manager then gives each a role, and they sign in with a code emailed to them. Department passcodes keep working beside it. See "Staying in the SES sandbox" below. |
+| `MaxRegistrationsPerDay` | With `SelfRegistration` on, the most confirmation emails registering may cause in one day (counted by the UTC date), all addresses together. Default 50, at most 150. It keeps a stranger from using the page to send email to every address in the domain. |
 | `IdpType`, `IdpClientId`, `IdpClientSecret`, `IdpMetadataUrl`, `DepositorEmails` | College sign-in only. See below. Leave empty for passcodes. |
 
 SAM saves your answers in `samconfig.toml`. Git ignores that file, and the `.aws-sam` build
@@ -195,6 +201,93 @@ for each department, and sends each department its link and passcode. The link i
 followed by `?department=` and the department's name, and the page shows it ready to copy.
 Staff choose their department from a list of the departments in the schedules; the link
 chooses it for them. Change a passcode whenever someone who knew it leaves.
+
+## Staying in the SES sandbox
+
+You do not have to ask AWS to lift the sandbox. With `SignInMode` `passcode`,
+`AllowedEmailDomain` set and `SelfRegistration` `on`, each person makes their own address
+one SES may send to:
+
+1. On the staff page they choose "Register" and give their name and an address in
+   `AllowedEmailDomain`. Any other address is refused.
+2. The service asks SES to verify that address (`CreateEmailIdentity`; for an address SES
+   already knows, the same `VerifyEmailIdentity` call "Send the link again" uses). SES
+   emails them its own verification link, which works for 24 hours.
+3. The service counts them as confirmed once SES reports the identity as verified
+   (`GetEmailIdentity`). It asks when a records manager opens "People" on the records
+   manager page, for up to 5 waiting people each time, and when the person registers again.
+4. A records manager gives the person a role under "People". Nobody has any access before
+   that, confirmed or not.
+5. A person with a role signs in on the staff page with a 6-digit code the service emails
+   them, which SES delivers because the address is verified.
+
+No right is added for this: it uses the SES rights the Records managers page already had
+(`ses:GetAccount`, and `ses:GetEmailIdentity`, `ses:CreateEmailIdentity`,
+`ses:VerifyEmailIdentity` on this account's identities), and still no SES delete.
+
+**What the person receives.** The verification email is AWS's standard one. Custom
+verification emails cannot be sent from an account in the sandbox, so its wording cannot be
+changed: it comes from `no-reply-aws@amazon.com` or
+`no-reply-aws@verification.amazonses.com`, with the subject "Amazon Web Services - Email
+Address Verification Request in region" and the region's name, and it does not mention the
+college or the archive. The page shown after registering tells the person exactly that. If
+the college filters incoming mail, allow those two senders. The page the link opens belongs
+to AWS and says the address was verified.
+
+**Limits AWS sets in the sandbox, and what they mean here.** These are AWS's published
+figures; check them against the SES console's "Account dashboard" for your account.
+
+- **200 emails in any 24 hours, counted by recipient.** Everything the archive sends counts:
+  each sign-in code is 1, the email telling someone they were given a role is 1, and a
+  deposit notice is 1 for each address it goes to (the sender, the department's liaison,
+  every records manager and every address under "Also send deposit notices to"). With two
+  records managers and a liaison, a deposit costs 4, so about 40 deposits a day would use
+  the whole 200 with nothing left for sign-in codes. When the 200 are spent SES refuses
+  further email until older sends are more than 24 hours old: deposits still succeed and
+  their pages say the notice was not sent, but nobody can get a sign-in code, the records
+  managers included. For a college where a few dozen people deposit in a busy week this is
+  room enough; if a whole campus deposits in the same week (the end of a fiscal year), keep
+  the lists of records managers and notice addresses short, or ask AWS for production
+  access after all. To leave room, the service itself stops at 100 sign-in codes a day to
+  people signing in on the staff page (codes for the records manager page are not counted in
+  that) and at
+  `MaxRegistrationsPerDay` confirmation links. AWS does not say whether its own verification
+  emails count towards the 200; the default of 50 leaves room if they do.
+- **1 email a second.** The archive sends one message at a time, so this only matters in a
+  burst, where SES may refuse a message. A refused deposit notice is not sent again.
+- **Only verified addresses can be sent to.** That includes department liaisons. A liaison
+  whose address is not verified gets no deposit notices (the other recipients still do, at
+  the cost of the service sending to each address separately). Ask liaisons to register;
+  registering and confirming is enough, with or without a role. A domain verified in SES
+  covers every address in it, and then registering sends no link at all.
+- **10,000 identities in a region.** Every address that registers becomes one SES identity,
+  whether or not it is ever confirmed, and the service cannot delete identities. A college
+  is far below this in normal use. If someone registers many made-up addresses,
+  `MaxRegistrationsPerDay` holds them to that many a day; you can delete identities that
+  never confirmed in the SES console.
+- **1 request a second for SES's other operations** (looking an identity up, creating one).
+  This is why "People" looks up only a few waiting people each time it is opened. If SES
+  refuses a lookup, the person stays "waiting" and "Look again" tries again.
+- **Addresses are case sensitive in SES.** The service always uses lower case, as above.
+
+**Limits the service sets.** One address is sent a confirmation link at most once every 10
+minutes and 3 times in 24 hours, and a sign-in code at most once a minute and 5 times an
+hour. Registering and asking for a code answer the same way whatever the address is to the
+archive, so neither can be used to find out who is registered or has a role. Five wrong
+codes lock that address's sign-in for 15 minutes.
+
+**Passcodes beside it.** Department passcodes keep working when `SelfRegistration` is on: a
+link naming a department opens the passcode form, and the staff page offers "Use a
+department passcode". A passcode deposit still shows its sender as not verified, and in the
+sandbox its notice reaches only the addresses that are verified. To move a department over,
+have its staff register, give them roles, and stop giving out the passcode (set a new one
+nobody is told).
+
+**Turning it on for an existing install.** Deploy with `SelfRegistration` `on`, and upload
+the page again. Nothing stored is changed: the records managers stay as they are on the
+Records managers list and sign in as before, and they appear under "People" beside whoever
+registers. Turning it off again closes registering and sign-in by code; the people and
+roles stay stored and come back if it is turned on again.
 
 ## College sign-in
 
@@ -307,6 +400,13 @@ Each of the following needs a real account and has not been checked yet:
   SES v2 interface has no way to resend the link). Whether `ses:VerifyEmailIdentity` and
   `ses:CreateEmailIdentity` accept being limited to `identity/*` as the template does is
   also unproven: if AWS refuses, the page says the link could not be sent;
+- people registering themselves (`SelfRegistration`), all of it: SES sending its verification
+  email for an address the service creates, the service seeing the identity as verified
+  afterwards, the three SES calls registering makes in a row and the lookups "People" makes
+  staying inside SES's one request a second, a sign-in code reaching a newly verified
+  address in the sandbox, the email on being given a role, and the daily limits counted in
+  the index table. Whether SES's own verification emails count towards the sandbox's 200 a
+  day is not known either. So far this has run only against the in-memory stand-ins;
 - a deposit notice when SES refuses one address: the service then sends to each address on
   its own, so the others still get it;
 - passcode sign-in held to `AllowedEmailDomain`, and the sign-in shared between tabs

@@ -9,6 +9,9 @@
 // College sign-in mode: name and email come from the college's own sign-in. The address
 // must be in the college's domain and, if a deposit list is set, on it.
 //
+// Passcode mode with self-registration: see people.ts, which uses the helpers exported here
+// for its own emailed code.
+//
 // Index items
 //   passcode#<department> / passcode     salted scrypt hash ('passcode#manager' for the records manager)
 //   signin#tries#<subject> / tries       wrong attempts, for slowing down guessing
@@ -27,14 +30,14 @@ const TOKEN_MS = 8 * 60 * 60 * 1000;
 const WINDOW_MS = 15 * 60 * 1000;
 const LOCK_MS = 15 * 60 * 1000;
 const MAX_TRIES = 5;
-const CODE_MS = 10 * 60 * 1000;
+export const CODE_MS = 10 * 60 * 1000;
 export const MIN_PASSCODE = 8;
 export const MIN_MANAGER_PASSCODE = 12;
 const MANAGER = 'manager';
 
 const WRONG_DEPARTMENT = 'That department or passcode is not right.';
 const WRONG_MANAGER = 'That email address or passcode is not right.';
-const WRONG_CODE = 'That code is not right, or it has run out. Start again to get a new one.';
+export const WRONG_CODE = 'That code is not right, or it has run out. Start again to get a new one.';
 const LOCKED = 'Too many wrong tries. Wait 15 minutes, then try again.';
 
 // ---- hashing ----------------------------------------------------------------
@@ -63,21 +66,21 @@ function passcodeMatches(item: IndexItem | null, passcode: string): boolean {
   return sameHex(hashPasscode(passcode, salt), hash) && item !== null;
 }
 
-function sign(deps: Deps, text: string): string {
+export function sign(deps: Deps, text: string): string {
   return createHmac('sha256', deps.config.signingSecret).update(text).digest('base64url');
 }
 
 // ---- slowing down guesses -----------------------------------------------------
 
 const triesKey = (subject: string) => `signin#tries#${subject.toLowerCase()}`;
-const seconds = (ms: number) => Math.floor(ms / 1000);
+export const seconds = (ms: number) => Math.floor(ms / 1000);
 
-async function refuseIfLocked(deps: Deps, subject: string): Promise<void> {
+export async function refuseIfLocked(deps: Deps, subject: string): Promise<void> {
   const item = await deps.index.get(triesKey(subject), 'tries');
   if (item && Number(item.lockedUntil) > deps.clock.now().getTime()) throw new ApiError(429, LOCKED);
 }
 
-async function recordWrongTry(deps: Deps, subject: string): Promise<void> {
+export async function recordWrongTry(deps: Deps, subject: string): Promise<void> {
   const now = deps.clock.now().getTime();
   const item = await deps.index.get(triesKey(subject), 'tries');
   const recent = (Array.isArray(item?.fails) ? (item.fails as number[]) : []).filter((t) => t > now - WINDOW_MS);
@@ -93,14 +96,14 @@ async function recordWrongTry(deps: Deps, subject: string): Promise<void> {
   });
 }
 
-async function clearTries(deps: Deps, subject: string): Promise<void> {
+export async function clearTries(deps: Deps, subject: string): Promise<void> {
   const item = await deps.index.get(triesKey(subject), 'tries');
   if (item) await deps.index.put({ ...item, fails: [], lockedUntil: 0 });
 }
 
 // ---- tokens -------------------------------------------------------------------
 
-function tokenFor(deps: Deps, session: Session): string {
+export function tokenFor(deps: Deps, session: Session): string {
   const payload = Buffer.from(
     JSON.stringify({ ...session, exp: deps.clock.now().getTime() + TOKEN_MS }),
   ).toString('base64url');
@@ -122,7 +125,13 @@ export function sessionFromToken(deps: Deps, token: string): Session | null {
       return null;
     }
     const session: Session = { role: p.role, name: p.name, email: p.email, verified: p.verified === true };
-    if (p.role === 'staff') {
+    if (p.role === 'staff' && p.person === true) {
+      // A sign-in by emailed code under a role (people.ts). The departments here are what the
+      // role was at sign-in; the service reads the stored role again on every request.
+      session.person = true;
+      if (typeof p.department === 'string') session.department = p.department;
+      if (Array.isArray(p.departments) && p.departments.every((d) => typeof d === 'string')) session.departments = p.departments as string[];
+    } else if (p.role === 'staff') {
       if (typeof p.department !== 'string') return null;
       session.department = p.department;
     }
@@ -152,7 +161,7 @@ export function sessionFromClaims(deps: Deps, claims: Record<string, unknown>, m
 
 // ---- department passcodes -------------------------------------------------------
 
-function requirePasscodeMode(deps: Deps): void {
+export function requirePasscodeMode(deps: Deps): void {
   if (deps.config.signInMode !== 'passcode') throw new ApiError(404, 'Passcodes are not used here.');
 }
 
@@ -223,7 +232,7 @@ export async function setPasscode(
 /** Whether an address is on the stored list of records managers (managers.ts). */
 const isManagerEmail = (deps: Deps, email: string) => isManager(deps, email);
 
-function newCode(deps: Deps): string {
+export function newCode(deps: Deps): string {
   const seed = `${deps.clock.random()}${deps.clock.random()}${deps.clock.random()}${deps.clock.now().getTime()}`;
   const number = createHmac('sha256', deps.config.signingSecret).update(`code:${seed}`).digest().readUInt32BE(0);
   return String(number % 1_000_000).padStart(6, '0');

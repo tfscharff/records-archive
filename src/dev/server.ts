@@ -12,6 +12,7 @@ import { SystemClock } from '../api/clock';
 import { completeDeposit, completeFile, openDeposit, partUrls, type DepositItem, type FileItem, type OpenDepositInput, type OpenDepositResult } from '../api/deposits';
 import { handler } from '../api/http';
 import { MemoryIndex, MemoryMailCheck, MemoryMailer, MemoryStore, testConfig } from '../api/memory';
+import { register, registrationOpen, setDepositor } from '../api/people';
 import type { Config, Deps, Session } from '../api/ports';
 import { onRestoreCompleted, parseJobKey, requestRetrieval, runRetrievalJob } from '../api/retrievals';
 import { buildSchedules } from '../tools/build-schedules';
@@ -62,8 +63,9 @@ const manager: Session = { role: 'manager', name: 'Records manager', email: DEV_
 
 /**
  * The email service as if still in its sandbox, so the records manager page shows which
- * addresses can be sent email. The made-up manager has confirmed; anyone added has not,
- * until the page is used to "send the link again", which here counts as confirming.
+ * addresses can be sent email. The made-up manager has confirmed; anyone added, or who
+ * registers, has not, until the link is sent again (from the records manager page, or by
+ * registering a second time), which here counts as confirming.
  */
 function devMailCheck(): MemoryMailCheck {
   const check = new MemoryMailCheck();
@@ -230,6 +232,15 @@ async function seed(deps: DevDeps): Promise<void> {
   deps.store.finishRestore(item.key);
   await onRestoreCompleted(deps, item.key);
   await putOldSchemeDeposit(deps);
+  if (registrationOpen(deps)) {
+    // Three people who registered themselves: one with a role, one confirmed and waiting
+    // for a role, one who has not opened the link yet.
+    deps.mailCheck.confirmed.add('sam@example.edu').add('dana@example.edu');
+    await register(deps, 'Sam Sample', 'sam@example.edu');
+    await setDepositor(deps, manager, 'sam@example.edu', ['Business Office']);
+    await register(deps, 'Dana Demo', 'dana@example.edu');
+    await register(deps, 'Pat Pending', 'pat@example.edu');
+  }
   deps.mailer.sent.length = 0;
 }
 
@@ -249,7 +260,7 @@ export async function startDevServer(
     mailer: new MemoryMailer(),
     mailCheck: devMailCheck(),
     clock: new SystemClock(),
-    config: testConfig({ siteUrl: '', ...options.config }),
+    config: testConfig({ siteUrl: '', selfRegistration: true, ...options.config }),
     schedules: () => currentSchedules(deps),
   };
 

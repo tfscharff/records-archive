@@ -95,6 +95,8 @@ describe('configFromEnv', () => {
       maxRetrievalBytes: 200 * 1024 ** 3,
       allowedEmailDomain: 'example.edu',
       depositorEmails: [],
+      selfRegistration: false,
+      maxRegistrationsPerDay: 50,
       signingSecret: 'x'.repeat(64),
       siteUrl: 'https://archive.example.edu',
       signIn: { domain: 'sign-in.example', clientId: 'client-1' },
@@ -117,6 +119,24 @@ describe('configFromEnv', () => {
     expect(configFromEnv({ ...env, MAX_RETRIEVAL_FILES: ' ' }).maxRetrievalFiles).toBe(2000);
     expect(() => configFromEnv({ ...env, MAX_RETRIEVAL_FILES: '0' })).toThrow(/MAX_RETRIEVAL_FILES/);
     expect(() => configFromEnv({ ...env, MAX_RETRIEVAL_GB: 'lots' })).toThrow(/MAX_RETRIEVAL_GB/);
+  });
+
+  it('turns self-registration on only in passcode mode with a college email domain', () => {
+    const passcode = { ...env, SIGN_IN_MODE: 'passcode', SIGN_IN_DOMAIN: '', USER_POOL_CLIENT_ID: '' };
+    expect(configFromEnv({ ...passcode, SELF_REGISTRATION: ' On ' }).selfRegistration).toBe(true);
+    // An install made before the setting, or with it off, has it off.
+    expect(configFromEnv(passcode).selfRegistration).toBe(false);
+    expect(configFromEnv({ ...passcode, SELF_REGISTRATION: 'off' }).selfRegistration).toBe(false);
+    expect(() => configFromEnv({ ...env, SELF_REGISTRATION: 'on' })).toThrow(/SELF_REGISTRATION/);
+    expect(() => configFromEnv({ ...passcode, SELF_REGISTRATION: 'on', ALLOWED_EMAIL_DOMAIN: '' })).toThrow(/ALLOWED_EMAIL_DOMAIN/);
+  });
+
+  it('reads the limit on registrations in a day, with a default for an install made before it', () => {
+    expect(configFromEnv({ ...env, MAX_REGISTRATIONS_PER_DAY: '20' }).maxRegistrationsPerDay).toBe(20);
+    expect(configFromEnv({ ...env, MAX_REGISTRATIONS_PER_DAY: '' }).maxRegistrationsPerDay).toBe(50);
+    expect(() => configFromEnv({ ...env, MAX_REGISTRATIONS_PER_DAY: '0' })).toThrow(/MAX_REGISTRATIONS_PER_DAY/);
+    // Never more than the email service sends in a day while it is in its sandbox.
+    expect(() => configFromEnv({ ...env, MAX_REGISTRATIONS_PER_DAY: '500' })).toThrow(/MAX_REGISTRATIONS_PER_DAY/);
   });
 
   it('takes the eastern United States as the time zone when none is given', () => {

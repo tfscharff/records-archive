@@ -15,6 +15,8 @@ export interface PageConfig {
   partSize: number;
   /** The college's email domain, or empty when any address may sign in. */
   allowedEmailDomain: string;
+  /** True when people register themselves and sign in with a code emailed to them. */
+  selfRegistration: boolean;
   signIn?: { domain: string; clientId: string };
 }
 
@@ -24,6 +26,9 @@ export interface Who {
   email: string;
   verified: boolean;
   department?: string;
+  /** Staff given a role for several departments: the ones they choose from. */
+  departments?: string[];
+  person?: boolean;
 }
 
 export class ApiFailure extends Error {
