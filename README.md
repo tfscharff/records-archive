@@ -8,8 +8,9 @@ account, in passcode mode with Object Lock off. There, between 2026-12-11 and 20
 records manager signed in with an emailed code, loaded a schedules file, deposited files from
 a browser into the archive under their own record numbers, asked for two of them back, and
 downloaded copies identical to what went in. "Get all of these back", the Records managers
-list, college sign-in, the bucket policy and break-glass role, and Object Lock on have not
-been tried on a real install, so treat those as untested.** Installing is covered in
+list, people registering themselves and signing in with an emailed code, college sign-in, the
+bucket policy and break-glass role, and Object Lock on have not been tried on a real install,
+so treat those as untested.** Installing is covered in
 [docs/install.md](docs/install.md), which lists what has and has not been proven.
 
 ## What it does
@@ -51,6 +52,17 @@ For the records manager, on a separate page:
 - **Void** a deposit made by mistake. The files stay in the archive, marked as void.
 - **Schedules**: load a new schedules file when the schedules change.
 - **Passcodes**: set each department's passcode, if the college uses passcodes.
+- **People**: if the install lets people register themselves (see "Registering" below), this
+  lists everyone who has, in three groups: confirmed and waiting for you to give a role,
+  still waiting to confirm their address, and with a role. For a confirmed person you choose
+  what they may do: nothing, send records for the departments you tick, or send records for
+  any department. You can change that or take it away at any time, and it counts at once,
+  even if they are signed in. "Make a records manager" adds them to the Records managers
+  list below. The first time you give someone a role, the archive emails them to say so.
+  Records managers are listed here too, including ones who never registered. Opening the
+  list looks up who has confirmed since last time, a few people at a time; "Look again"
+  looks up more. For someone who never opened their link, "Send the link again" sends a new
+  one.
 - **Records managers**: add another records manager by email address, or remove one. Any
   records manager can remove any other, but not themselves, and the last one cannot be
   removed: with only one, the page says so and suggests adding a second. A removed manager is
@@ -73,6 +85,39 @@ Every change the records manager makes is written to a log that cannot be edited
 exactly that domain, as well as the passcode, and the page says which domain. This does not
 prove someone owns the address they type: deposits made with a department passcode still
 show the sender as not verified.
+
+**Registering.** An install that uses passcodes can also let people register themselves
+(the `SelfRegistration` setting). It works like this:
+
+1. On the staff page, a person chooses "Register" and gives their name and their college
+   email address. Only an address in the college's domain is taken; any other is refused
+   with a message naming the domain.
+2. An email arrives asking them to confirm the address. It comes from Amazon Web Services,
+   whose email service the archive uses, not from the college: the sender is
+   `no-reply-aws@amazon.com` or `no-reply-aws@verification.amazonses.com`, and the subject
+   starts "Amazon Web Services - Email Address Verification Request". The archive cannot
+   change that email's wording. They open the link in it within 24 hours. The page after
+   registering tells them all this.
+3. A records manager gives them a role under People. Until then a confirmed person can do
+   nothing.
+4. From then on they sign in on the staff page with their email address and a 6-digit code
+   the archive emails them each time. There is no passcode to remember, and deposits they
+   make show the sender as verified, because only someone who can read that mailbox can
+   sign in. Someone with a role for several departments chooses which one each time.
+
+Registering twice does no harm: the link is sent again, at most once every 10 minutes and 3
+times a day to one address, and there is one entry for the person however often they ask.
+The page never says whether an address is already registered or has a role. To keep
+strangers from using the page to send email, the archive sends only so many confirmation
+links a day in all (50 unless the install says otherwise); after that, registering says to
+try again tomorrow.
+
+Department passcodes keep working beside this. The staff page opens on sign-in by emailed
+code, with "Use a department passcode" under it, and a link that names a department (the
+kind the Passcodes part gives you) opens the passcode form directly. Records managers still
+sign in to the records manager page with the records manager passcode and an emailed code.
+A records manager can also sign in on the staff page with a code alone, which lets them
+send records for any department and nothing more.
 
 A sign-in lasts 8 hours and is shared by every open tab of the site in the
 same browser: a page opened in a new tab, such as the staff page from the records manager

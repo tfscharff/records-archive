@@ -41,6 +41,10 @@ export function configFromEnv(env: Env): Config {
   if (signingSecret.length < 32) throw new Error('SIGNING_SECRET must be at least 32 characters long.');
   const allowedEmailDomain = (env.ALLOWED_EMAIL_DOMAIN ?? '').trim().toLowerCase().replace(/^@/, '');
   if (signInMode === 'college' && !allowedEmailDomain) throw new Error('ALLOWED_EMAIL_DOMAIN is needed for college sign-in.');
+  // Added after the first installs: an install deployed before it has it off.
+  const selfRegistration = (env.SELF_REGISTRATION ?? '').trim().toLowerCase() === 'on';
+  if (selfRegistration && signInMode !== 'passcode') throw new Error('SELF_REGISTRATION can be "on" only with passcode sign-in.');
+  if (selfRegistration && !allowedEmailDomain) throw new Error('ALLOWED_EMAIL_DOMAIN is needed for SELF_REGISTRATION.');
   const timeZone = env.TIME_ZONE?.trim() || 'America/New_York';
   if (!isTimeZone(timeZone)) throw new Error('TIME_ZONE must be a time zone name such as America/New_York.');
 
@@ -59,6 +63,8 @@ export function configFromEnv(env: Env): Config {
     maxRetrievalBytes: wholeOr('MAX_RETRIEVAL_GB', 200, 1, 50000) * GB,
     allowedEmailDomain,
     depositorEmails: list(env.DEPOSITOR_EMAILS),
+    selfRegistration,
+    maxRegistrationsPerDay: wholeOr('MAX_REGISTRATIONS_PER_DAY', 50, 1, 150),
     signingSecret,
     siteUrl: env.SITE_URL ?? '',
   };

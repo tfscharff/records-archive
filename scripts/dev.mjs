@@ -16,6 +16,9 @@ const server = await dev.startDevServer({
 
 console.log(`Staff page:            ${server.url}/?department=Business%20Office`);
 console.log(`  department passcode: ${dev.DEV_DEPARTMENT_PASSCODE}`);
+console.log(`Register, or sign in with a code: ${server.url}/`);
+console.log('  sam@example.edu has a role. Anyone who registers is confirmed by registering a second time,');
+console.log('  or by "Send the link again" under People on the records manager page.');
 console.log(`Records manager page:  ${server.url}/admin.html`);
 console.log(`  email:               ${dev.DEV_MANAGER_EMAIL}`);
 console.log(`  passcode:            ${dev.DEV_MANAGER_PASSCODE}`);

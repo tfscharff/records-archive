@@ -46,12 +46,110 @@ async function audit(page, setting, name) {
 
 const heading = (page, text) => page.getByRole('heading', { level: 2, name: text }).waitFor();
 
+/** The address the walk registers in one setting. Each setting has its own, since the server is shared. */
+const newcomerOf = (setting) => `newcomer-${setting.scheme}-${setting.width}@example.edu`;
+
+/**
+ * Registering, and signing in with an emailed code, as far as someone with no role gets:
+ * the local server has self-registration on, so the staff page opens on this.
+ */
+async function registerWalk(page, server, setting) {
+  const newcomer = newcomerOf(setting);
+  const email = page.getByLabel('Your college email address');
+  await page.goto(`${server.url}/`);
+  await heading(page, 'Sign in');
+  await audit(page, setting, 'staff: sign in with a code');
+  await page.getByRole('button', { name: 'Email me a sign-in code' }).click();
+  await page.getByText('Problem: Fill this in.').waitFor();
+  await audit(page, setting, 'staff: sign in with a code, with an error');
+
+  await page.getByRole('button', { name: 'Register', exact: true }).click();
+  await heading(page, 'Register');
+  await audit(page, setting, 'staff: register');
+  await page.getByRole('button', { name: 'Register', exact: true }).click();
+  await page.getByText('Problem: Fill this in.').first().waitFor();
+  await audit(page, setting, 'staff: register with errors');
+  await page.getByLabel('Your name').fill('Nora Newcomer');
+  // An address outside the college's domain is refused in words, before anything is sent.
+  await email.fill('nora@elsewhere.example');
+  await page.getByRole('button', { name: 'Register', exact: true }).click();
+  await page.getByText('Problem: Use your example.edu email address.').waitFor();
+  await audit(page, setting, 'staff: register from outside the college email domain');
+  await email.fill(newcomer);
+  await page.getByRole('button', { name: 'Register', exact: true }).click();
+  await heading(page, 'Check your email');
+  if ((await page.getByText('no-reply-aws@amazon.com').count()) === 0) problems.push('staff: register: the page does not say who the confirmation email is from');
+  await audit(page, setting, 'staff: registered, check your email');
+  if (!server.deps.mailCheck.asked.some((a) => a.address === newcomer)) problems.push('staff: register: no confirmation link was asked for');
+  await page.getByRole('button', { name: 'Back to sign in' }).click();
+  await heading(page, 'Sign in');
+
+  // Someone with no role yet is taken to the same next step as anyone, and no code gets them in.
+  await email.fill(newcomer);
+  await page.getByRole('button', { name: 'Email me a sign-in code' }).click();
+  await heading(page, 'Enter the code we emailed you');
+  await audit(page, setting, 'staff: enter the code');
+  await page.getByLabel('Sign-in code').fill('000000');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('alert').getByText('There is a problem.').waitFor();
+  await audit(page, setting, 'staff: code refused');
+  await page.getByRole('button', { name: 'Start again' }).click();
+  await heading(page, 'Sign in');
+}
+
+/**
+ * The records manager's list of people: the newcomer waiting, then confirmed (on the local
+ * server, sending the link again counts as confirming), then given a role for two departments.
+ */
+async function peopleWalk(page, setting) {
+  const newcomer = newcomerOf(setting);
+  await page.getByRole('navigation', { name: 'Parts of this page' }).getByRole('button', { name: 'People', exact: true }).click();
+  await heading(page, 'People');
+  await page.getByRole('button', { name: `Send the link again to ${newcomer}` }).waitFor();
+  await audit(page, setting, 'manager: people, with someone waiting');
+  await page.getByRole('button', { name: `Send the link again to ${newcomer}` }).click();
+  const card = page.locator('.card', { hasText: newcomer });
+  await card.getByText('Confirmed: they opened the link.').waitFor();
+  if (!(await page.evaluate(() => document.activeElement?.id === 'people-title'))) problems.push('manager: people: focus did not go to the list after a change');
+
+  await card.locator('summary').click();
+  await card.getByLabel('What they may do').selectOption('some');
+  await card.getByRole('button', { name: /^Save/ }).click();
+  await card.getByText('Problem: tick at least one department.').waitFor();
+  await audit(page, setting, 'manager: people, a role with an error');
+  await card.getByLabel('Business Office').check();
+  await card.getByLabel('Student Life').check();
+  await card.getByRole('button', { name: /^Save/ }).click();
+  await card.getByText('Can send records for Business Office, Student Life.').waitFor();
+  await audit(page, setting, 'manager: people, a role given');
+}
+
+/** The newcomer, now with a role for two departments, signs in with an emailed code and chooses between them. */
+async function depositorWalk(page, server, setting) {
+  const newcomer = newcomerOf(setting);
+  await page.getByLabel('Your college email address').fill(newcomer);
+  const mailsBefore = server.deps.mailer.sent.length;
+  await page.getByRole('button', { name: 'Email me a sign-in code' }).click();
+  await heading(page, 'Enter the code we emailed you');
+  const mail = server.deps.mailer.sent[mailsBefore];
+  await page.getByLabel('Sign-in code').fill(/\b(\d{6})\b/.exec(mail?.text ?? '')?.[1] ?? '');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await heading(page, 'Choose the department');
+  const choices = await page.getByLabel('Which department are these records from?').locator('option').allTextContents();
+  if (choices.join('|') !== 'Choose a department|Business Office|Student Life') problems.push(`staff (depositor): offered the wrong departments: ${choices.join(', ')}`);
+  await audit(page, setting, 'staff (depositor): choose the department');
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await heading(page, 'Sign in');
+}
+
 async function staffFlow(page, server, dev, setting) {
-  // Before any schedules are loaded there are no departments, and no form.
+  await registerWalk(page, server, setting);
+
+  // Before any schedules are loaded there are no departments, and no passcode form.
   await page.route('**/api/departments', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ departments: [] }) }),
   );
-  await page.goto(`${server.url}/`);
+  await page.getByRole('button', { name: 'Use a department passcode' }).click();
   await heading(page, 'The archive is not set up yet');
   await audit(page, setting, 'staff: not set up yet');
   await page.unroute('**/api/departments');
@@ -67,7 +165,7 @@ async function staffFlow(page, server, dev, setting) {
   await department.waitFor();
   if ((await department.inputValue()) !== '') problems.push('staff: sign in: a link to an unknown department chose one');
   await audit(page, setting, 'staff: sign in');
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByText('Problem: Choose your department.').waitFor();
   await page.getByText('Problem: Fill this in.').first().waitFor();
   await audit(page, setting, 'staff: sign in with errors');
@@ -78,16 +176,16 @@ async function staffFlow(page, server, dev, setting) {
   // The college's email domain is named in the hint and checked before anything is sent.
   if ((await page.getByText('Your example.edu address.').count()) === 0) problems.push('staff: sign in: the hint does not name the college email domain');
   await page.getByLabel('Your college email address').fill('sam@example.edu.elsewhere.example');
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByText('Problem: Use your example.edu email address.').waitFor();
   await audit(page, setting, 'staff: sign in from outside the college email domain');
   await page.getByLabel('Your college email address').fill('sam@example.edu');
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByRole('alert').getByText('There is a problem.').waitFor();
   await audit(page, setting, 'staff: sign in refused');
 
   await page.getByLabel('Department passcode').fill(dev.DEV_DEPARTMENT_PASSCODE);
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await heading(page, /Choose the kind of record/);
   await audit(page, setting, 'staff: choose the kind of record');
   await page.getByLabel('Filter this list').fill('invoice');
@@ -283,7 +381,7 @@ async function managerFlow(page, server, dev, setting) {
   await audit(page, setting, 'manager: enter the code');
   const mail = server.deps.mailer.sent[mailsBefore];
   await page.getByLabel('Sign-in code').fill(/\b(\d{6})\b/.exec(mail.text)[1]);
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 
   await heading(page, 'Find deposits');
   await audit(page, setting, 'manager: find');
@@ -343,6 +441,7 @@ async function managerFlow(page, server, dev, setting) {
   if ((await page.getByText('Department lines loaded').count()) === 0) problems.push('manager: schedules: the numbers loaded are not shown');
   await audit(page, setting, 'manager: schedules loaded');
   await section('Passcodes', 'Passcodes');
+  await peopleWalk(page, setting);
   await managersWalk(page, setting);
   await section('Export', 'Export');
 
@@ -371,6 +470,7 @@ async function managerFlow(page, server, dev, setting) {
   await heading(page, 'Sign in');
   await audit(page, setting, 'staff: signed out from another tab');
   await other.close();
+  await depositorWalk(page, server, setting);
 }
 
 await buildWeb();

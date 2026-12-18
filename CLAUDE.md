@@ -20,7 +20,9 @@ code, loading a schedules file, and a browser deposit of three files (one sent i
 Deep Archive with a matching manifest checksum were proven. By 2026-12-16 the same install had
 also proven record numbers (one per file) and getting single files back at the slower speed,
 with downloads identical to what went in. "Get all of these back", the Records managers list,
-college sign-in, the bucket policy and break-glass role, and Object Lock on are still unproven (`docs/install.md` lists them). **Nothing is released**: no version, no tag.
+self-registration (`SelfRegistration`: people register, confirm their own address through SES,
+get a role from a records manager and sign in with an emailed code), college sign-in, the
+bucket policy and break-glass role, and Object Lock on are still unproven (`docs/install.md` lists them). **Nothing is released**: no version, no tag.
 
 ## Checks
 
@@ -90,6 +92,18 @@ the private check (`npm run check:private`) and the accessibility check
   list. Nothing is taken out of the index: a removed address keeps its item, marked removed.
   Every manager request reads the list (`isManager` in `http.ts identify`). SES sandbox
   checks sit behind the `MailCheck` port (`SesMailCheck` in `aws.ts`).
+- `src/api/people.ts` self-registration (passcode mode with `SelfRegistration` on): the
+  public `register` route, the stored people (`people / person#<address>`, never deleted),
+  the depositor role a records manager gives (some departments or any), and sign-in by
+  emailed code for people with a role. The records manager role stays the stored list in
+  `managers.ts`; "make a records manager" adds to it. Rules that must hold: registering and
+  asking for a code answer the same whatever the address is to the archive; links and codes
+  are limited for one address and for all together (`maxRegistrationsPerDay`,
+  `PERSON_CODES_PER_DAY`); a person's code can never stand in for a records manager's; a
+  person session's departments are read from the stored role on every request
+  (`currentPersonSession` in `http.ts identify`). The email SES sends to confirm an address
+  is AWS's own and cannot be reworded in the sandbox, so the page names its sender: that is
+  the one place a staff member reads "Amazon Web Services".
 - `src/web/` the two pages (`index.html` for staff, `admin.html` for the records manager),
   plain HTML, CSS and TypeScript with no framework. `session.ts` shares the sign-in between
   the open tabs of one browser (sessionStorage in each tab, handed over a BroadcastChannel;

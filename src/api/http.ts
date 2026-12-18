@@ -14,6 +14,7 @@ import {
   completeFile,
   currentFiscalYear,
   depositSummary,
+  mayUseDepartment,
   openDeposit,
   partUrls,
   requireDepartment,
@@ -30,7 +31,18 @@ import {
   setDispositionDate,
   voidDeposit,
 } from './admin';
-import { addAddress, isManager, listManagers, removeAddress, sendLinkAgain } from './managers';
+import { addAddress, isManager, listManagers, removeAddress } from './managers';
+import {
+  currentPersonSession,
+  listPeople,
+  makeManager,
+  personSignInFinish,
+  personSignInStart,
+  register,
+  registrationOpen,
+  resendLink,
+  setDepositor,
+} from './people';
 import { ApiError, PART_SIZE, type Deps, type Session } from './ports';
 import {
   getRetrieval,
@@ -126,6 +138,12 @@ const ManagerFinishBody = z.object({
   /** The records manager's own name, recorded on deposits they make. */
   name: shortText.optional(),
 });
+const RegisterBody = z.object({ name: shortText, email: z.email().max(200) });
+const PersonStartBody = z.object({ email: z.email().max(200) });
+const PersonFinishBody = z.object({
+  email: z.email().max(200),
+  code: z.string().trim().regex(/^\d{6}$/, 'The code is 6 digits.'),
+});
 const DepositBody = z.object({
   department: shortText,
   series: z.string().trim().min(1).max(100),
@@ -156,7 +174,7 @@ const CompleteFileBody = z.object({
 function schedulesFor(who: Session, schedules: Schedules): Schedules {
   if (who.role === 'manager') return schedules;
   const departments = schedules.departments
-    .filter((d) => who.department === undefined || d.name === who.department)
+    .filter((d) => mayUseDepartment(who, d.name))
     .map((d) => ({ ...d, liaisonEmail: '', lines: d.lines.map((l) => ({ ...l, liaisonEmail: '' })) }));
   return { version: schedules.version, college: schedules.college, series: [], departments };
 }
@@ -180,6 +198,8 @@ const routes: Route[] = [
       partSize: PART_SIZE,
       // The college's email domain is public knowledge; the sign-in pages name it in their hints.
       allowedEmailDomain: cleanDomain(deps.config.allowedEmailDomain),
+      // Whether people register themselves and sign in with an emailed code (people.ts).
+      selfRegistration: registrationOpen(deps),
       ...(deps.config.signInMode === 'college' && deps.config.signIn ? { signIn: deps.config.signIn } : {}),
     }),
   },
@@ -230,6 +250,36 @@ const routes: Route[] = [
     run: async ({ deps, event }) => {
       const body = readBody(event, ManagerFinishBody);
       const token = await managerSignInFinish(deps, body.email, body.code, body.name);
+      return { token, session: sessionFromToken(deps, token) };
+    },
+  },
+  {
+    // Open to anyone: the answer is the same for every address in the college's domain.
+    method: 'POST',
+    path: /^\/register$/,
+    access: 'public',
+    run: async ({ deps, event }) => {
+      const body = readBody(event, RegisterBody);
+      await register(deps, body.name, body.email);
+      return { registered: true };
+    },
+  },
+  {
+    method: 'POST',
+    path: /^\/session\/person\/start$/,
+    access: 'public',
+    run: async ({ deps, event }) => {
+      await personSignInStart(deps, readBody(event, PersonStartBody).email);
+      return { sent: true };
+    },
+  },
+  {
+    method: 'POST',
+    path: /^\/session\/person\/finish$/,
+    access: 'public',
+    run: async ({ deps, event }) => {
+      const body = readBody(event, PersonFinishBody);
+      const token = await personSignInFinish(deps, body.email, body.code);
       return { token, session: sessionFromToken(deps, token) };
     },
   },
@@ -314,6 +364,8 @@ const RetrievalBody = z.object({
   tier: z.enum(['Bulk', 'Standard']),
 });
 const AddressBody = z.object({ email: z.string().trim().max(200) });
+/** The depositor role: none, any department, or the departments named. */
+const DepositorBody = z.object({ depositor: z.union([z.null(), z.literal('any'), z.array(shortText).min(1).max(1000)]) });
 const ExportQuery =z.object({ which: z.enum(['index', 'due']).default('index') });
 
 /** Query values with the empty ones left out, so an empty box on the page means "any". */
@@ -437,8 +489,27 @@ routes.push(
     path: /^\/admin\/mail-link$/,
     access: 'manager',
     run: async ({ deps, event, who }) => {
-      await sendLinkAgain(deps, who, readBody(event, AddressBody).email);
+      await resendLink(deps, who, readBody(event, AddressBody).email);
       return { sent: true };
+    },
+  },
+  { method: 'GET', path: /^\/admin\/people$/, access: 'manager', run: async ({ deps, who }) => listPeople(deps, who) },
+  {
+    method: 'PUT',
+    path: /^\/admin\/people\/([^/]+)\/depositor$/,
+    access: 'manager',
+    run: async ({ deps, event, who, params }) => {
+      await setDepositor(deps, who, params[0]!, readBody(event, DepositorBody).depositor);
+      return { set: true };
+    },
+  },
+  {
+    method: 'POST',
+    path: /^\/admin\/people\/([^/]+)\/manager$/,
+    access: 'manager',
+    run: async ({ deps, who, params }) => {
+      await makeManager(deps, who, params[0]!);
+      return { added: true };
     },
   },
   {
@@ -477,6 +548,8 @@ async function identify(event: ApiEvent, deps: Deps): Promise<Session | 'nobody'
   const session = token ? sessionFromToken(deps, token) : null;
   if (!session) return 'nobody';
   if (session.role === 'manager' && !(await isManager(deps, session.email))) return 'nobody';
+  // A sign-in under a role: the role is read again, so a change or removal counts at once.
+  if (session.person) return (await currentPersonSession(deps, session)) ?? 'nobody';
   return session;
 }
 

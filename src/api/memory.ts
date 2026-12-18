@@ -254,6 +254,8 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     maxRetrievalBytes: 200 * GB,
     allowedEmailDomain: 'example.edu',
     depositorEmails: [],
+    selfRegistration: false,
+    maxRegistrationsPerDay: 50,
     signingSecret: 'not-a-real-secret-for-local-use-only',
     siteUrl: 'https://archive.example.edu',
     ...overrides,

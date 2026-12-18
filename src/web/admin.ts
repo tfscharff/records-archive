@@ -2,7 +2,7 @@
 // back, load schedules, set passcodes and export the index.
 
 import { api, ApiFailure, saveFile, SIGNED_IN_FOR, signOut, start, startCollegeSignIn, token, type PageConfig, type Who } from './api';
-import { $, announce, field, fill, h, problemBox, show, showProblem, submitting, type Field } from './dom';
+import { $, announce, field, fill, h, newId, problemBox, show, showProblem, submitting, type Field } from './dom';
 import { formatBytes, formatDate, sortedDepartments } from './view';
 import { inDomain } from '../shared/email';
 import type { Schedules } from '../shared/schedules';
@@ -111,7 +111,7 @@ interface BulkPlan {
 /** What Find deposits was last asked, as the service reads it. */
 type FindQuery = { number?: string; department?: string; series?: string; fy?: string };
 
-type Section = 'find' | 'due' | 'holds' | 'retrievals' | 'schedules' | 'passcodes' | 'managers' | 'export';
+type Section = 'find' | 'due' | 'holds' | 'retrievals' | 'schedules' | 'passcodes' | 'people' | 'managers' | 'export';
 
 const app = $('app');
 let config: PageConfig;
@@ -186,6 +186,7 @@ const SECTIONS: [Section, string][] = [
   ['retrievals', 'Get records back'],
   ['schedules', 'Schedules'],
   ['passcodes', 'Passcodes'],
+  ['people', 'People'],
   ['managers', 'Records managers'],
   ['export', 'Export'],
 ];
@@ -205,7 +206,7 @@ function drawChrome(): void {
     h(
       'ul',
       null,
-      SECTIONS.filter(([id]) => id !== 'passcodes' || config.signInMode === 'passcode').map(([id, text]) =>
+      SECTIONS.filter(([id]) => (id !== 'passcodes' || config.signInMode === 'passcode') && (id !== 'people' || config.selfRegistration)).map(([id, text]) =>
         h('li', null, h('button', { type: 'button', class: 'sections__link', 'aria-current': id === current ? 'page' : null, onClick: () => open(id) }, text)),
       ),
     ),
@@ -219,7 +220,7 @@ function open(section: Section): void {
   stopChecking?.();
   current = section;
   drawChrome();
-  ({ find: findSection, due: dueSection, holds: holdsSection, retrievals: retrievalsSection, schedules: schedulesSection, passcodes: passcodesSection, managers: managersSection, export: exportSection })[section]();
+  ({ find: findSection, due: dueSection, holds: holdsSection, retrievals: retrievalsSection, schedules: schedulesSection, passcodes: passcodesSection, people: peopleSection, managers: managersSection, export: exportSection })[section]();
 }
 
 // ---- sign in ------------------------------------------------------------------------------
@@ -1015,6 +1016,182 @@ function managersSection(): void {
       'Records managers can use this page. Any of them can add another, or remove another; nobody can remove themselves, and the last one cannot be removed. Every change is written to the log. Records managers also get every deposit notice.',
     ),
     box,
+    out,
+  );
+  void load();
+}
+
+// ---- people who registered themselves -------------------------------------------------------------
+
+type Depositor = 'any' | string[];
+interface Person {
+  email: string;
+  name: string;
+  registeredAt: string | null;
+  state: 'waiting' | 'link-ran-out' | 'confirmed' | 'not-registered';
+  linkSentAt: string | null;
+  manager: boolean;
+  you: boolean;
+  depositor: Depositor | null;
+  roleBy: string | null;
+  roleAt: string | null;
+}
+interface People {
+  people: Person[];
+  notChecked: number;
+}
+
+function peopleSection(): void {
+  const box = problemBox();
+  const out = h('div', { class: 'results' }, h('p', null, 'Loading…'));
+  const names = sortedDepartments((schedules?.departments ?? []).map((d) => d.name));
+  const called = (p: Person) => (p.name ? `${p.name}, ${p.email}` : p.email);
+  const hidden = (text: string) => h('span', { class: 'visually-hidden' }, text);
+
+  const roleText = (p: Person) =>
+    p.manager
+      ? 'Records manager: can use this page, and send records for any department.'
+      : p.depositor === 'any'
+        ? 'Can send records for any department.'
+        : p.depositor
+          ? `Can send records for ${p.depositor.join(', ')}.`
+          : 'None. They cannot sign in.';
+  const addressText: Record<Person['state'], string | null> = {
+    waiting: 'Waiting for them to open the link emailed to them.',
+    'link-ran-out': 'They did not open the link within 24 hours, so it no longer works. Send it again, or ask them to register again.',
+    confirmed: 'Confirmed: they opened the link.',
+    'not-registered': null,
+  };
+
+  /** The form that sets, changes or takes away what one confirmed person may do. */
+  const roleTools = (p: Person) => {
+    const what = field({
+      label: 'What they may do',
+      required: true,
+      value: p.depositor === null ? 'none' : p.depositor === 'any' ? 'any' : 'some',
+      options: [
+        { value: 'none', label: 'Nothing: they cannot sign in' },
+        { value: 'some', label: 'Send records for the departments ticked below' },
+        { value: 'any', label: 'Send records for any department' },
+      ],
+    });
+    const groupError = h('p', { class: 'field__error', id: newId('error'), hidden: true });
+    const ticks = names.map((name) => {
+      const id = newId('tick');
+      const input = h('input', { type: 'checkbox', id, value: name, checked: Array.isArray(p.depositor) && p.depositor.includes(name) });
+      return { input, row: h('div', { class: 'choice' }, input, h('label', { for: id }, name)) };
+    });
+    const group = h(
+      'fieldset',
+      { 'aria-describedby': groupError.id },
+      h('legend', null, 'Departments'),
+      groupError,
+      ticks.length > 0 ? ticks.map((t) => t.row) : h('p', null, 'No schedules are loaded yet, so there are no departments to tick.'),
+    );
+    const showGroup = () => {
+      group.hidden = what.value() !== 'some';
+    };
+    what.input.addEventListener('change', showGroup);
+    showGroup();
+    const save = primary('Save');
+    save.append(hidden(` what ${called(p)} may do`));
+    const promote = h('button', { type: 'button', class: 'button button--quiet' }, 'Make a records manager', hidden(`: ${called(p)}`));
+    const form = h('form', { novalidate: true }, what.root, group, actions(save, promote));
+    onSubmit(form, save, box, [], async () => {
+      groupError.hidden = true;
+      let depositor: Depositor | null = null;
+      if (what.value() === 'any') depositor = 'any';
+      if (what.value() === 'some') {
+        depositor = ticks.filter((t) => t.input.checked).map((t) => t.input.value);
+        if (depositor.length === 0) {
+          groupError.hidden = false;
+          groupError.textContent = 'Problem: tick at least one department.';
+          (ticks[0]?.input ?? what.input).focus();
+          return;
+        }
+      }
+      await api('PUT', `/admin/people/${encodeURIComponent(p.email)}/depositor`, { body: { depositor } });
+      announce(`Saved what ${called(p)} may do.`);
+      await load('people-title');
+    });
+    promote.addEventListener('click', () =>
+      void submitting(promote, box, async () => {
+        await api('POST', `/admin/people/${encodeURIComponent(p.email)}/manager`);
+        announce(`${called(p)} is now a records manager.`);
+        await load('people-title');
+      }),
+    );
+    return h('details', null, h('summary', null, 'Change what they may do', hidden(`: ${called(p)}`)), form);
+  };
+
+  const card = (p: Person) => {
+    let again: HTMLButtonElement | null = null;
+    if (p.state === 'waiting' || p.state === 'link-ran-out') {
+      const button = h('button', { type: 'button', class: 'button button--quiet button--small' }, 'Send the link again', hidden(` to ${p.email}`));
+      button.addEventListener('click', () =>
+        void submitting(button, box, async () => {
+          await api('POST', '/admin/mail-link', { body: { email: p.email } });
+          announce(`The link has been sent to ${p.email} again.`);
+          await load('people-title');
+        }),
+      );
+      again = button;
+    }
+    return h(
+      'li',
+      { class: 'card' },
+      h('h4', null, p.name || p.email, p.you ? ' (you)' : ''),
+      facts([
+        ['Email address', p.name ? p.email : null],
+        ['Registered', p.registeredAt ? day(p.registeredAt) : 'Did not register here: added as a records manager by address.'],
+        ['Their address', addressText[p.state]],
+        ['Role', roleText(p)],
+        ['Role decided', p.depositor && p.roleAt ? `${day(p.roleAt)} by ${p.roleBy}` : null],
+      ]),
+      again ? actions(again) : null,
+      p.manager ? h('p', { class: 'small' }, 'To take the records manager role away, use Records managers.') : null,
+      p.state === 'confirmed' && !p.manager ? roleTools(p) : null,
+    );
+  };
+
+  const group = (id: string | null, title: string, people: Person[], empty: string) => [
+    h('h3', id ? { id, tabindex: -1 } : null, `${title} (${people.length})`),
+    people.length > 0 ? h('ul', { class: 'cards' }, people.map(card)) : h('p', null, empty),
+  ];
+
+  async function load(focusId?: string): Promise<void> {
+    try {
+      const list = await api<People>('GET', '/admin/people');
+      const waiting = list.people.filter((p) => p.state === 'waiting' || p.state === 'link-ran-out');
+      const withRole = list.people.filter((p) => p.manager || p.depositor !== null);
+      const fresh = list.people.filter((p) => p.state === 'confirmed' && !p.manager && p.depositor === null);
+      fill(
+        out,
+        list.notChecked > 0
+          ? h('div', { class: 'notice' }, h('p', null, `${plural(list.notChecked, 'more person', 'more people')} still waiting ${list.notChecked === 1 ? 'was' : 'were'} not looked up this time. Choose "Look again" to look them up.`))
+          : null,
+        ...group('people-title', 'Confirmed, with no role yet', fresh, 'Nobody is waiting for you to decide.'),
+        ...group(null, 'Waiting to confirm their address', waiting, 'Nobody.'),
+        ...group(null, 'With a role', withRole, 'Nobody.'),
+      );
+      if (focusId) document.getElementById(focusId)?.focus();
+    } catch (error) {
+      failed(error, box);
+    }
+  }
+
+  const look = h('button', { type: 'button', class: 'button button--quiet button--small' }, 'Look again');
+  look.addEventListener('click', () => void submitting(look, box, () => load('people-title')));
+  show(
+    app,
+    heading('People'),
+    h(
+      'p',
+      null,
+      'People register themselves on the staff page and confirm their email address by opening a link emailed to them. Until you give someone a role here, they cannot sign in. A person with a role signs in on the staff page with a code emailed to them. Every change is written to the log.',
+    ),
+    box,
+    h('div', { class: 'results__head' }, h('p', { class: 'small' }, 'Opening this list looks up who has confirmed since last time.'), look),
     out,
   );
   void load();

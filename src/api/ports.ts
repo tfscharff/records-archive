@@ -52,7 +52,8 @@ export type ItemKind =
   | 'schedules'
   | 'counter'
   | 'manager'
-  | 'notice-address';
+  | 'notice-address'
+  | 'person';
 
 export interface IndexItem {
   pk: string;
@@ -98,8 +99,9 @@ export interface MailCheck {
   sandboxed(): Promise<boolean | null>;
   state(address: string): Promise<MailState>;
   /**
-   * Asks for a confirmation link to be emailed to the address. An address asked for before is
-   * not an error; with `again`, the link is sent once more.
+   * Asks for a confirmation link to be emailed to the address. With `again`, the address has
+   * been asked before and the link is sent once more. Without it, an address the email
+   * service turns out to know already is sent the link again too, so a link always goes out.
    */
   askToConfirm(address: string, again: boolean): Promise<void>;
 }
@@ -138,6 +140,14 @@ export interface Config {
   allowedEmailDomain: string;
   /** College sign-in mode: if not empty, only these addresses may deposit. */
   depositorEmails: string[];
+  /**
+   * Passcode mode: people may register themselves with an address in `allowedEmailDomain`,
+   * confirm it, and sign in with an emailed code once a records manager gives them a role
+   * (see people.ts). Department passcodes keep working beside it.
+   */
+  selfRegistration: boolean;
+  /** The most confirmation links registration may ask for in one day, all addresses together. */
+  maxRegistrationsPerDay: number;
   /** Signs session tokens and one-time codes. */
   signingSecret: string;
   /** Where the page lives, for links in email. Empty when not known. */
@@ -151,7 +161,15 @@ export interface Session {
   name: string;
   email: string;
   verified: boolean;
+  /** Staff: the one department they may deposit for. Missing when they choose (any, or `departments`). */
   department?: string;
+  /** Staff with a role for several departments: the ones they may choose from. */
+  departments?: string[];
+  /**
+   * True for a sign-in by emailed code under a role a records manager gave (people.ts). Such
+   * a session's departments are read from the stored role on every request, not from the token.
+   */
+  person?: boolean;
 }
 
 export interface Deps {

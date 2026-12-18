@@ -160,11 +160,16 @@ export function currentFiscalYear(deps: Deps): number {
   return fiscalYearOf(deps.clock.now(), deps.config.fiscalYearStartMonth);
 }
 
-/** Refuses a staff session that is fixed to another department. */
+/** Whether this person may deposit for the department: a records manager, or staff not held to others. */
+export function mayUseDepartment(who: Session, department: string): boolean {
+  if (who.role === 'manager') return true;
+  if (who.department !== undefined) return who.department === department;
+  return who.departments === undefined || who.departments.includes(department);
+}
+
+/** Refuses a staff session that is fixed to another department, or to a list without this one. */
 export function requireDepartment(who: Session, department: string): void {
-  if (who.role !== 'manager' && who.department !== undefined && who.department !== department) {
-    throw new ApiError(403, 'You are signed in for a different department.');
-  }
+  if (!mayUseDepartment(who, department)) throw new ApiError(403, 'You are signed in for a different department.');
 }
 
 export async function openDeposit(deps: Deps, who: Session, input: OpenDepositInput): Promise<OpenDepositResult> {
@@ -322,8 +327,7 @@ async function ownDeposit(deps: Deps, who: Session, depositId: string): Promise<
   const deposit = item as DepositItem | null;
   const allowed =
     deposit !== null &&
-    (who.role === 'manager' ||
-      (deposit.uploader.email === who.email && (who.department === undefined || who.department === deposit.department)));
+    (who.role === 'manager' || (deposit.uploader.email === who.email && mayUseDepartment(who, deposit.department)));
   if (!allowed) throw new ApiError(403, NOT_YOURS);
   return deposit;
 }

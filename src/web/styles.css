@@ -463,7 +463,8 @@ legend {
   border-bottom: 1px solid var(--rule);
 }
 
-.choice input[type="radio"] {
+.choice input[type="radio"],
+.choice input[type="checkbox"] {
   width: 1.4rem;
   height: 1.4rem;
   margin: 0 auto;
